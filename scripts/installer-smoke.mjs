@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,15 @@ const write = (name, contents = '', mode = 0o600) => {
   mkdirSync(path.dirname(name), { recursive: true });
   writeFileSync(name, contents, { mode });
 };
+function installedMacBrowser(home) {
+  if (process.platform !== 'darwin') return;
+  for (const product of ['Google Chrome', 'Microsoft Edge', 'Chromium']) {
+    for (const root of ['/Applications', path.join(home, 'Applications')]) {
+      const candidate = path.join(root, product + '.app', 'Contents', 'MacOS', product);
+      try { accessSync(candidate, constants.X_OK); return candidate; } catch { /* Try the next candidate. */ }
+    }
+  }
+}
 try {
   const home = path.join(fixture, 'profile');
   mkdirSync(home);
@@ -46,18 +55,19 @@ try {
   const missing = invoke(['--dry-run'], empty);
   assertPass(missing);
   assert.match(missing.stdout, /Node: bundled \(download official LTS\)/);
-  assert.match(missing.stdout, /Browser: not detected/);
+  assert.ok(missing.stdout.includes('Browser: ' + (installedMacBrowser(home) ?? 'not detected')));
 
   write(fakeBrowser, '', 0o755);
+  const detectedBrowser = installedMacBrowser(home) ?? fakeBrowser;
   if (!windows) write(path.join(bin, 'node'), '#!/bin/sh\nprintf "%s\\n" v18.0.0\n', 0o755);
   const old = invoke(['--dry-run'], empty);
   assertPass(old);
   assert.match(old.stdout, /Node: bundled \(download official LTS\)/);
-  assert.ok(old.stdout.includes(fakeBrowser));
+  assert.ok(old.stdout.includes(detectedBrowser));
   const ready = invoke(['--dry-run'], { ...empty, PATH: path.dirname(process.execPath) + path.delimiter + bin });
   assertPass(ready);
   assert.match(ready.stdout, /Node: system/);
-  assert.ok(ready.stdout.includes(fakeBrowser));
+  assert.ok(ready.stdout.includes(detectedBrowser));
   const userInstall = path.join(home, windows ? 'LearnUS-MCP' : '.learnus-mcp');
   assert.ok(!existsSync(userInstall), 'dry-run changed the installation root');
 

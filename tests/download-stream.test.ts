@@ -49,7 +49,7 @@ it('disposes a binary response when local directory creation fails',async()=>{
 });
 it('uses the configured download root and course folder on the next download',async()=>{
   const root=await mkdtemp(path.join(tmpdir(),'learnus-configured-download-'));roots.push(root);
-  const settings=new SetupSettings(path.join(root,'config.json'),{});
+  const settings=new SetupSettings(path.join(root,'.env'),{XDG_CONFIG_HOME:root});
   const {files,ref}=registered(settings);
   await settings.update({downloadRoot:root,folderStructure:'course'});
   response(200,{'content-type':'application/pdf','content-disposition':'attachment; filename="example.pdf"'},'ok');

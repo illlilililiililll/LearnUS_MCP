@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { platformPaths } from '../src/setup/EnvFile.js';
+import { atomicWrite, envPermissionsOpen, platformPaths } from '../src/setup/EnvFile.js';
 import { ClientInstaller, jsonRegistration, tomlRegistration } from '../src/setup/Install.js';
 
 vi.mock('../src/setup/EnvFile.js',async importOriginal=>
@@ -15,7 +15,8 @@ afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>rm(root,{recursi
 async function fixture(){
   const root=await mkdtemp(path.join(os.tmpdir(),'learnus-installer-'));
   roots.push(root);
-  const locations={...platformPaths(),claude:path.join(root,'desktop.json'),claudeCode:path.join(root,'code.json'),codex:path.join(root,'config.toml')};
+  const locations={...platformPaths({APPDATA:root,XDG_CONFIG_HOME:root},process.platform,root),
+    claude:path.join(root,'desktop.json'),claudeCode:path.join(root,'code.json'),codex:path.join(root,'config.toml')};
   const run=vi.fn(async()=>{});
   const installer=new ClientInstaller({paths:locations,entry,find:async name=>name==='claude'?'fixture-claude':undefined,run});
   return {root,locations,installer,run};
@@ -25,20 +26,26 @@ it('merges Claude Desktop registration and keeps an exact backup of existing unr
   const {locations,installer}=await fixture();
   const previous='{"theme":"dark","mcpServers":{"another":{"command":"other"}}}\n';
   await writeFile(locations.claude,previous);
+  if(process.platform!=='win32')await chmod(locations.claude,0o640);
   await expect(installer.change('claude',true,false)).resolves.toMatchObject({action:'add',backup:locations.claude+'.bak'});
   expect(await readFile(locations.claude+'.bak','utf8')).toBe(previous);
+  expect(await envPermissionsOpen(locations.claude+'.bak')).toBe(false);
   expect(JSON.parse(await readFile(locations.claude,'utf8'))).toEqual({theme:'dark',mcpServers:{another:{command:'other'},learnus:entry}});
   await installer.change('claude',false,false);
   expect(JSON.parse(await readFile(locations.claude,'utf8'))).toEqual(JSON.parse(previous));
+  if(process.platform!=='win32')expect((await stat(locations.claude)).mode&0o777).toBe(0o640);
 },30000);
 
 it('replaces only the Codex LearnUs connection, keeps other sections, and backs up before editing',async()=>{
   const {locations,installer}=await fixture();
   const previous='model = "gpt"\n# Example\n[mcp_servers."learnus"]\ncommand = "old"\nargs = [\n  "old.js",\n]\nenabled = false\n\n[mcp_servers.other]\ncommand = "other"\n';
-  await writeFile(locations.codex,previous);
+  await atomicWrite(locations.codex,previous,'private');
+  if(process.platform!=='win32')await chmod(locations.codex,0o644);
   await installer.change('codex',true,false);
   expect(await readFile(locations.codex+'.bak','utf8')).toBe(previous);
   const current=await readFile(locations.codex,'utf8');
+  if(process.platform!=='win32')expect((await stat(locations.codex)).mode&0o777).toBe(0o644);
+  else expect(await envPermissionsOpen(locations.codex)).toBe(false);
   expect(current).toContain('args = '+JSON.stringify(entry.args));
   expect(current).toContain('enabled = false');
   expect(current).toContain('model = "gpt"\n# Example\n');

@@ -6,9 +6,10 @@ export function fixtureFileAccess(actual:EnvFile):EnvFile {
   if(process.platform!=='win32'||process.env.LEARNUS_VERIFY_WINDOWS_ACL==='1')return actual;
   const secured=new Set<string>();
   return {...actual,
-    async atomicWrite(file,text,privateFile){
+    async atomicWrite(file,text,permissions){
+      if(permissions!=='private')return actual.atomicWrite(file,text,permissions);
       await actual.atomicWrite(file,text);
-      if(privateFile)secured.add(file);
+      secured.add(file);
     },
     async envPermissionsOpen(file){return !secured.has(file);},
   };

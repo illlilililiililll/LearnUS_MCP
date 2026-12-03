@@ -101,7 +101,7 @@ export class SetupSettings {
         const changes=Object.fromEntries(Object.entries(settingsEnv(parsed.data)).filter(([key])=>!entries.has(key)));
         if(current===undefined||Object.keys(changes).length){
           current=patchEnvDocument(base,changes);
-          await atomicWrite(this.location,current,true);
+          await atomicWrite(this.location,current,'private');
         }
         await unlink(file);
       }
@@ -181,7 +181,7 @@ export class SetupSettings {
       await validate?.();
       try{
         const current=await optionalRead(this.location)??await template();
-        await atomicWrite(this.location,patchEnvDocument(current,changes),true);
+        await atomicWrite(this.location,patchEnvDocument(current,changes),'private');
         this.configIssue=undefined;
         await this.refresh();
       }catch{throw new LearnUsError('CONFIG_UNAVAILABLE');}

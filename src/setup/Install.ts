@@ -200,13 +200,13 @@ export class ClientInstaller {
     const launcher=client==='claude-code'?await this.machine.find('claude'):undefined;
     if(client==='claude-code'&&!launcher&&action!=='unchanged')throw new Error('CLAUDE_CODE_NOT_FOUND');
     if(dryRun||action==='unchanged')return result;
-    if(backup)await atomicWrite(backup,plan.backup,true);
-    if(!launcher)await atomicWrite(location,plan.next);
+    if(backup)await atomicWrite(backup,plan.backup,'private');
+    if(!launcher)await atomicWrite(location,plan.next,'preserve');
     else try{
       if(plan.registered)await this.machine.run(launcher,['mcp','remove','--scope','user','learnus']);
       if(entry)await this.machine.run(launcher,['mcp','add','--scope','user','learnus','--',entry.command,...entry.args]);
     }catch(error){
-      if(previous!==undefined)await atomicWrite(location,plan.backup).catch(()=>undefined);
+      if(previous!==undefined)await atomicWrite(location,plan.backup,'preserve').catch(()=>undefined);
       throw error;
     }
     return result;

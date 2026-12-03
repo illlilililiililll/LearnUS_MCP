@@ -29,13 +29,14 @@ afterEach(async()=>{
 async function fixture(env:NodeJS.ProcessEnv={},terminal?:SetupTerminal) {
   const root=await mkdtemp(path.join(os.tmpdir(),'learnus-setup-'));
   directories.push(root);
-  const configPath=path.join(root,'.env'),settings=new SetupSettings(configPath,env);
+  const configPath=path.join(root,'.env'),settingsEnv:NodeJS.ProcessEnv={XDG_CONFIG_HOME:root,...env};
+  const settings=new SetupSettings(configPath,settingsEnv);
   const provider=new SetupCredentialProvider(settings);
   const auth=new PlaywrightAuthManager(provider,undefined,()=>settings.get('autoReloginEnabled'));
   const login=vi.spyOn(auth,'ensureAuthenticated').mockImplementation(async()=>{await provider.getCredentials();});
   const clear=vi.spyOn(auth,'clearSession').mockResolvedValue();
   const setup=new Setup(settings,auth,terminal),client=new LearnUsClient(auth,{settings});
-  return {root,configPath,settings,provider,auth,login,clear,setup,client};
+  return {root,configPath,settingsEnv,settings,provider,auth,login,clear,setup,client};
 }
 
 async function connected(f:Awaited<ReturnType<typeof fixture>>,form=false,approved=true) {
@@ -149,7 +150,7 @@ it('reports unknown and invalid keys, masks both credentials, and honors env pre
   }});
   expect(JSON.stringify(status)).not.toMatch(/external-id|external-password|fixture-password/);
   expect(await f.provider.getCredentials()).toEqual({id:'external-id',password:'external-password'});
-  delete (env as NodeJS.ProcessEnv).LEARNUS_PASSWORD;
+  delete f.settingsEnv.LEARNUS_PASSWORD;
   expect(await f.provider.getCredentials()).toEqual({id:'fixture',password:'fixture-password'});
 });
 
@@ -189,11 +190,13 @@ it('uses supported elicitation only to confirm deletion and honors rejection',as
 });
 
 it('applies video settings immediately and adjusts visible to headless on Linux without a display',async()=>{
-  const f=await fixture(),open=vi.spyOn(VideoPlayback.prototype,'open').mockResolvedValue({mode:'headless'} as never);
+  const f=await fixture({DISPLAY:'',WAYLAND_DISPLAY:''}),open=vi.spyOn(VideoPlayback.prototype,'open').mockResolvedValue({mode:'headless'} as never);
   vi.spyOn(f.client,'courseContext').mockResolvedValue(parseCourseContext(
     '<div class="course-content"><li class="activity modtype_vod" id="module-8">Video</li></div>','7'));
   expect(f.settings.playbackMode('visible','linux')).toBe('headless');
   expect(f.settings.playbackMode('visible','darwin')).toBe('visible');
+  const withDisplay=await fixture({DISPLAY:':2',WAYLAND_DISPLAY:''});
+  expect(withDisplay.settings.playbackMode('visible','linux')).toBe('visible');
   await f.settings.update({defaultPlaybackMode:'headless',defaultPlaybackSpeed:2});
   await f.client.watchVideo({courseId:'7',videoId:'8'});
   expect(open).toHaveBeenLastCalledWith('7','8',2,'headless',process.platform!=='linux');

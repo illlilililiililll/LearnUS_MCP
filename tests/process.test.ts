@@ -4,7 +4,7 @@ import {expect,it} from 'vitest';
 
 it.each(['eof','SIGINT','SIGTERM'] as const)('production stdio shuts down on %s without non-protocol stdout',async trigger=>{
   const env={...process.env,LEARNUS_ID:'',LEARNUS_PASSWORD:'',LEARNUS_INTEGRATION:'0'};
-  const child=spawn(process.execPath,['dist/index.js'],{env,stdio:['pipe','pipe','pipe']});let stdout='',stderr='';
+  const child=spawn(process.execPath,['dist/index.js'],{env,stdio:['pipe','pipe','pipe'],windowsHide:true});let stdout='',stderr='';
   child.stdout.on('data',chunk=>{stdout+=chunk;});child.stderr.on('data',chunk=>{stderr+=chunk;});
   const closed=once(child,'close');
   const timer=setTimeout(()=>child.kill('SIGKILL'),12000);

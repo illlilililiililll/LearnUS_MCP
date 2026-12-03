@@ -1,9 +1,16 @@
 import {spawnSync} from 'node:child_process';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+const profile=mkdtempSync(path.join(tmpdir(),'learnus-inspector-'));
 const env={...process.env};
 for (const key of ['LEARNUS_ID','LEARNUS_PASSWORD','DEBUG','PWDEBUG','NODE_DEBUG']) delete env[key];
 const cli='node_modules/@modelcontextprotocol/inspector/clients/launcher/build/index.js';
-for(const [name,args] of [
+const serverEnv=['-e','CI=1','-e',`APPDATA=${profile}`,'-e',`XDG_CONFIG_HOME=${profile}`,
+ '-e',`LEARNUS_ENV_FILE=${path.join(profile,'.env')}`];
+try{for(const [name,args] of [
  ['list',['--method','tools/list']],
+ ['setup',['--method','tools/call','--tool-name','learnus_get_setup_status']],
  ['status',['--method','tools/call','--tool-name','learnus_auth_status']],
  ['courses',['--method','tools/call','--tool-name','learnus_list_courses']],
  ['activities',['--method','tools/call','--tool-name','learnus_list_activities','--tool-args-json',JSON.stringify({courseId:'1'})]],
@@ -20,9 +27,12 @@ for(const [name,args] of [
  ,['aggregate',['--method','tools/call','--tool-name','learnus_get_overview','--tool-args-json',JSON.stringify({includeAssignments:false})]]
  ,['weekly',['--method','tools/call','--tool-name','learnus_get_weekly_tasks','--tool-args-json','{}']]
 ]) {
- const r=spawnSync(process.execPath,[cli,'--cli',process.execPath,'dist/index.js',...args,'--format','json'],{env,encoding:'utf8',timeout:30000});
+ const r=spawnSync(process.execPath,[cli,'--cli',process.execPath,'dist/index.js',...serverEnv,...args,'--format','json'],
+   {env,encoding:'utf8',timeout:30000,windowsHide:true});
  const output=r.stdout||'';
- const passed=name==='list'?['learnus_auth_status','learnus_list_courses','learnus_get_course','learnus_list_activities','learnus_get_assignment','learnus_upcoming','learnus_list_announcements','learnus_get_announcement','learnus_list_notifications','learnus_list_videos','learnus_get_video_attendance','learnus_get_learning_overview','learnus_list_files','learnus_download_file','learnus_get_overview','learnus_get_weekly_tasks'].every(tool=>output.includes(tool)):name==='status'?output.includes('authenticated'):['aggregate','weekly'].includes(name)?output.includes('UPCOMING_UNAVAILABLE')&&output.includes('ANNOUNCEMENTS_UNAVAILABLE'):['download'].includes(name)?output.includes('PARSE_ERROR'):output.includes('CREDENTIALS_MISSING');
+ const passed=name==='list'?['learnus_get_setup_status','learnus_auth_status','learnus_list_courses','learnus_get_course','learnus_list_activities','learnus_get_assignment','learnus_upcoming','learnus_list_announcements','learnus_get_announcement','learnus_list_notifications','learnus_list_videos','learnus_get_video_attendance','learnus_get_learning_overview','learnus_list_files','learnus_download_file','learnus_get_overview','learnus_get_weekly_tasks'].every(tool=>output.includes(tool)):
+   name==='setup'?/setupRequired\\?"\s*:\s*true/.test(output):
+     output.includes('SETUP_REQUIRED')&&/terminalLaunched\\?"\s*:\s*false/.test(output);
  console.log(JSON.stringify({check:name,passed,exitCode:r.status}));
  if(!passed) { console.log('INSPECTOR_CHECK_FAILED'); process.exitCode=1; }
-}
+}}finally{rmSync(profile,{recursive:true,force:true});}

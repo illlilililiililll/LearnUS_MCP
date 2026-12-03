@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -107,6 +107,7 @@ $file=$env:LEARNUS_ACL_FILE
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl=[System.IO.File]::GetAccessControl($file)
 if ($env:LEARNUS_ACL_WRITE -eq '1') {
+  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { $acl.SetOwner($sid) }
   $acl.SetAccessRuleProtection($true,$false)
   foreach ($rule in @($acl.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]))) { $acl.RemoveAccessRuleAll($rule) }
   $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
@@ -131,17 +132,25 @@ if ($open) {
 
 export async function envPermissionsOpen(file:string) {
   const info=await stat(file);
-  return process.platform==='win32'?windowsAcl(file,false):(info.mode&0o077)!==0;
+  return os.platform()==='win32'?windowsAcl(file,false):(info.mode&0o077)!==0;
 }
 
-export async function atomicWrite(file:string,text:string,privateFile=false) {
+export async function atomicWrite(file:string,text:string,permissions?:'private'|'preserve') {
   const directory=path.dirname(file),temporary=path.join(directory,'.learnus-'+randomUUID()+'.tmp');
+  const windows=os.platform()==='win32';
+  const existing=permissions==='preserve'?await stat(file).catch(error=>{
+    if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+  }):undefined;
   await mkdir(directory,{recursive:true,mode:0o700});
   try{
     await writeFile(temporary,'',{flag:'wx',mode:0o600});
-    if(privateFile&&process.platform==='win32')await windowsAcl(temporary,true);
+    if(permissions==='private'&&windows)await windowsAcl(temporary,true);
     await writeFile(temporary,text,'utf8');
-    await rename(temporary,file);
+    if(!windows&&permissions)await chmod(temporary,existing?existing.mode&0o777:0o600);
+    if(windows&&existing){
+      await windowsPowerShell("$ErrorActionPreference='Stop'; [IO.File]::Replace($env:LEARNUS_TEMP_FILE,$env:LEARNUS_TARGET_FILE,[NullString]::Value)",
+        {LEARNUS_TEMP_FILE:temporary,LEARNUS_TARGET_FILE:file});
+    }else await rename(temporary,file);
   }finally{await unlink(temporary).catch(()=>undefined);}
 }
 
