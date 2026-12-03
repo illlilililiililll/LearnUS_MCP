@@ -135,6 +135,26 @@ export async function envPermissionsOpen(file:string) {
   return os.platform()==='win32'?windowsAcl(file,false):(info.mode&0o077)!==0;
 }
 
+async function preserveWindowsAcl(file:string,temporary:string) {
+  await windowsPowerShell(`$ErrorActionPreference='Stop'
+$sections=[Security.AccessControl.AccessControlSections]::Access
+$target=[IO.File]::GetAccessControl($env:LEARNUS_TARGET_FILE)
+$temp=[IO.File]::GetAccessControl($env:LEARNUS_TEMP_FILE)
+$access=$target.GetSecurityDescriptorSddlForm($sections)
+$changeAccess=$temp.GetSecurityDescriptorSddlForm($sections) -ne $access
+$sidType=[Security.Principal.SecurityIdentifier]
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+$keepUserOwner=$target.GetOwner($sidType).Value -eq $sid.Value
+$changeOwner=$keepUserOwner -and $temp.GetOwner($sidType).Value -ne $sid.Value
+if ($changeAccess) { $temp.SetSecurityDescriptorSddlForm($access,$sections) }
+if ($changeOwner) { $temp.SetOwner($sid) }
+if ($changeAccess -or $changeOwner) {
+  [IO.File]::SetAccessControl($env:LEARNUS_TEMP_FILE,$temp)
+  $temp=[IO.File]::GetAccessControl($env:LEARNUS_TEMP_FILE)
+  if ($temp.GetSecurityDescriptorSddlForm($sections) -ne $access -or ($keepUserOwner -and $temp.GetOwner($sidType).Value -ne $sid.Value)) { exit 1 }
+}`,{LEARNUS_TEMP_FILE:temporary,LEARNUS_TARGET_FILE:file});
+}
+
 export async function atomicWrite(file:string,text:string,permissions?:'private'|'preserve') {
   const directory=path.dirname(file),temporary=path.join(directory,'.learnus-'+randomUUID()+'.tmp');
   const windows=os.platform()==='win32';
@@ -145,6 +165,7 @@ export async function atomicWrite(file:string,text:string,permissions?:'private'
   try{
     await writeFile(temporary,'',{flag:'wx',mode:0o600});
     if(permissions==='private'&&windows)await windowsAcl(temporary,true);
+    if(windows&&existing)await preserveWindowsAcl(file,temporary);
     await writeFile(temporary,text,'utf8');
     if(!windows&&permissions)await chmod(temporary,existing?existing.mode&0o777:0o600);
     if(windows&&existing){

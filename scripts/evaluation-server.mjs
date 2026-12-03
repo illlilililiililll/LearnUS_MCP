@@ -9,7 +9,7 @@ const {createServer}=await import('../dist/tools/index.js');
 
 const marker='<script>M.cfg={sesskey:"synthetic"}</script><a href="/login/logout.php">Logout</a>';
 const dashboard=marker+'<main><a href="/course/view.php?id=7">Synthetic course</a></main>';
-const course=marker+`<h1 class="coursename">Synthetic course (TST1000.01-00) 2026-2학기</h1><div class="course-content">
+const course=marker+`<h1 class="coursename">Synthetic course (TST1000.01-00) 2026-2학기</h1><div class="course-content" data-semester="2026-2">
 <li class="section"><h3 class="sectionname">1주차 [9월 1일 - 9월 30일]</h3><ul>
 <li class="activity modtype_assign" id="module-11"><a href="/mod/assign/view.php?id=11"><span class="instancename">Synthetic assignment</span></a></li>
 <li class="activity modtype_vod" id="module-12"><a href="/mod/vod/view.php?id=12"><span class="instancename">Synthetic video</span></a><span class="autocompletion"><img src="/completion-auto-n" title="Incomplete"></span></li>
@@ -17,7 +17,7 @@ const course=marker+`<h1 class="coursename">Synthetic course (TST1000.01-00) 202
 <section class="course-article"><header class="course-article-header"><h5>Announcements</h5></header><div class="actions"><a href="/mod/ubboard/view.php?id=10">More</a></div><div class="article-list-item"><a href="/mod/ubboard/article.php?id=10&amp;bwid=21"><span class="article-subject">Synthetic announcement</span></a><span class="article-date">2026-09-04</span></div></section></div>`;
 const assignment=marker+'<nav aria-label="breadcrumb"><a href="/course/view.php?id=7">Course</a></nav><main><h2>Synthetic assignment</h2><div class="assignmentintro"><p>'+('Synthetic details. '.repeat(40))+'</p><a target="_blank" href="/pluginfile.php/123/mod_assign/introattachment/0/synthetic.pdf?forcedownload=1">Synthetic attachment</a></div><table><tr><th>Due date</th><td>2026-09-12 23:59</td></tr><tr><th>Submission status</th><td>Not submitted</td></tr></table></main>';
 const board='<main><article><a href="/mod/ubboard/article.php?id=10&amp;bwid=21">Synthetic announcement</a><time datetime="2026-09-04">Date</time></article></main>';
-const article=marker+'<main><h2>Synthetic announcement</h2><div class="article-content"><p>'+('Synthetic announcement detail. '.repeat(20))+'</p></div><time datetime="2026-09-04">Date</time></main>';
+const article=marker+'<main><h2>Synthetic announcement</h2><div class="article-content"><p>'+('Synthetic announcement detail. '.repeat(20))+'</p></div><time datetime="2026-09-04T09:00:00+09:00">Date</time></main>';
 const notifications='<div class="media-lists"><a class="media unread" data-id="31" href="/mod/assign/view.php?id=11"><div class="media-body"><div class="text-title">Synthetic notification</div><div class="text-truncate">'+('Synthetic notification text. '.repeat(16))+'</div><small>2026-09-05 10:00</small></div></a></div>';
 const completion='<table class="user_progress"><tr><th>Week</th><th>Content</th><th>Length</th><th>Position</th><th>Progress</th></tr><tr><td>1</td><td><a href="/mod/vod/view.php?id=12">Synthetic video</a></td><td>10:00</td><td>05:00<button data-modname="vod" data-modid="901"></button></td><td>50%</td></tr></table>';
 const response=(url,body,status=200)=>({url:()=>url,status:()=>status,ok:()=>status<400,text:async()=>body,dispose:async()=>{}});

@@ -1,5 +1,15 @@
 {
   "mode": "synthetic",
+  "networkExpectations": {
+    "learnus_list_courses:default": {
+      "networkRequests": 2,
+      "reason": "One dashboard request and one course page request to verify the course semester."
+    },
+    "learnus_get_overview:course-scoped": {
+      "networkRequests": 7,
+      "reason": "One extra announcement detail request resolves a date-only timestamp within the selected course."
+    }
+  },
   "definitions": {
     "toolCount": 16,
     "totalDefinitionBytes": 23795,

@@ -41,6 +41,7 @@ it('replaces only the Codex LearnUs connection, keeps other sections, and backs 
   const previous='model = "gpt"\n# Example\n[mcp_servers."learnus"]\ncommand = "old"\nargs = [\n  "old.js",\n]\nenabled = false\n\n[mcp_servers.other]\ncommand = "other"\n';
   await atomicWrite(locations.codex,previous,'private');
   if(process.platform!=='win32')await chmod(locations.codex,0o644);
+  else expect(await envPermissionsOpen(locations.codex)).toBe(false);
   await installer.change('codex',true,false);
   expect(await readFile(locations.codex+'.bak','utf8')).toBe(previous);
   const current=await readFile(locations.codex,'utf8');

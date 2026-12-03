@@ -36,7 +36,7 @@ const accountKeys=['LEARNUS_ID','LEARNUS_PASSWORD'] as const;
 const known=new Set([...Object.values(envKeys).flat(),...accountKeys,'LEARNUS_ENV_FILE','LEARNUS_CACHE_ENABLED',
   'LEARNUS_MAX_DOWNLOAD_BYTES','LEARNUS_MAX_CONCURRENT_REQUESTS','LEARNUS_COURSE_CONTEXT_OVERRIDES','LEARNUS_INTEGRATION','LEARNUS_DOWNLOAD_INTEGRATION']);
 const numberKeys:Key[]=['defaultLookupDays','defaultPlaybackSpeed','cacheTtlSeconds'];
-const template=()=>readFile(new URL('../../.env.example',import.meta.url),'utf8');
+const template=async()=>(await readFile(new URL('../../.env.example',import.meta.url),'utf8')).replace(/\r\n/g,'\n');
 export const defaultSettings:Settings={
   downloadRoot:path.join(documentsFolder(),'LearnUS'),folderStructure:'semester/course',
   defaultLookupDays:14,defaultPlaybackMode:'visible',defaultPlaybackSpeed:1,autoReloginEnabled:true,

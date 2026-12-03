@@ -115,19 +115,20 @@ it('reports the launched setup terminal once and continues when the account appe
   }finally{await host.close();}
 });
 
-it('migrates previous JSON settings only after saving the .env and preserves existing .env values',async()=>{
+it.each(['\n','\r\n'])('migrates JSON settings while preserving existing .env values and line endings (%j)',async eol=>{
   const f=await fixture(),legacy=path.join(f.root,'config.json');
   await writeFile(legacy,JSON.stringify({defaultLookupDays:8,defaultPlaybackMode:'headless',language:'ko'}));
-  await writeFile(f.configPath,'# Keep this\nLEARNUS_LOOKUP_DAYS=33\n');
+  const original=['# Keep this','LEARNUS_LOOKUP_DAYS=33',''].join(eol);
+  await writeFile(f.configPath,original);
   await f.settings.load();
   const migrated=await readFile(f.configPath,'utf8');
-  expect(migrated).toMatch(/^# Keep this\nLEARNUS_LOOKUP_DAYS=33\n/);
+  expect(migrated).toBe(original+'LEARNUS_PLAYBACK_MODE=headless'+eol+'LEARNUS_LANGUAGE=ko'+eol);
   expect(f.settings.get('defaultLookupDays')).toBe(33);
   expect(f.settings.get('defaultPlaybackMode')).toBe('headless');
   await expect(stat(legacy)).rejects.toMatchObject({code:'ENOENT'});
   await f.settings.load();
   expect(await readFile(f.configPath,'utf8')).toBe(migrated);
-});
+},30000);
 
 it('reports broad file permissions and secures permissions when it writes the file',async()=>{
   const f=await fixture();
@@ -170,7 +171,8 @@ it('accepts only non-sensitive config arguments, updates settings live, and requ
     expect((await host.call('learnus_reset_credentials')).value.reason).toBe('confirmation_required');
     expect((await host.call('learnus_reset_credentials',{confirm:true})).value).toMatchObject({reset:true,setupRequired:true});
     const disk=await readFile(f.configPath,'utf8');
-    expect(disk).toContain('LEARNUS_ID=\nLEARNUS_PASSWORD=\n');
+    expect(disk.replace(/\r\n/g,'\n')).toContain('LEARNUS_ID=\nLEARNUS_PASSWORD=\n');
+    expect(disk).not.toContain('\r\n');
     expect(disk).toContain('LEARNUS_LOOKUP_DAYS=8');
     expect(disk+JSON.stringify(result)).not.toContain(fixtureId);
     expect(f.clear).toHaveBeenCalledOnce();

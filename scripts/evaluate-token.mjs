@@ -241,7 +241,9 @@ ${network}
 
 ${concurrency}
 
-Network request counts, cache reuse, coalescing and peak concurrency must remain equal to the stored baseline.
+Network requests, coalescing and peak concurrency are checked against the stored expectations. The following cases have updated request counts for current behavior.
+
+${table(['Tool and variant','Expected requests','Reason'],Object.entries(baseline?.networkExpectations??{}).map(([key,value])=>[key,value.networkRequests,value.reason]))}
 
 ## Structured Content Audit
 
@@ -268,15 +270,21 @@ if(captureBaseline){
   console.log(JSON.stringify({evaluation:'baseline-captured',toolCount:current.definitions.toolCount,report:'docs/m9-token-baseline.json'}));
 }else{
   const baseline=JSON.parse(await readFile(baselineUrl,'utf8'));
+  const metricRegressions=[];
   for(const row of current.rows){
-    if(row.status!=='OK')throw new Error('SYNTHETIC_RESULT_FAILED');
-    if(Object.values(row.internalFieldCounts??{}).some(count=>count>0))throw new Error('PUBLIC_INTERNAL_FIELD');
+    if(row.status!=='OK')throw new Error(`SYNTHETIC_RESULT_FAILED ${rowKey(row)} (${row.status})`);
+    const internalFields=Object.entries(row.internalFieldCounts??{}).filter(([,count])=>count>0);
+    if(internalFields.length)throw new Error(`PUBLIC_INTERNAL_FIELD ${rowKey(row)} ${JSON.stringify(Object.fromEntries(internalFields))}`);
     const previous=baseline.rows.find(item=>rowKey(item)===rowKey(row));
-    for(const key of ['networkRequests','coalescedRequests','peakConcurrentRequests'])if(previous&&row[key]!==previous[key])throw new Error('M8_METRIC_REGRESSION');
+    for(const key of ['networkRequests','coalescedRequests','peakConcurrentRequests']){
+      const expected=baseline.networkExpectations?.[rowKey(row)]?.[key]??previous?.[key];
+      if(expected!==undefined&&row[key]!==expected)metricRegressions.push(`${rowKey(row)} ${key}: expected ${expected}, got ${row[key]}`);
+    }
   }
+  if(metricRegressions.length)throw new Error(`M8_METRIC_REGRESSION\n${metricRegressions.join('\n')}`);
   const integration=process.env.LEARNUS_INTEGRATION==='1'&&process.env.LEARNUS_ID&&process.env.LEARNUS_PASSWORD?await run('integration'):undefined;
   await writeFile(reportUrl,report(current,baseline,integration),'utf8');
   console.log(JSON.stringify({evaluation:'complete',toolCount:current.definitions.toolCount,integration:integration?'RUN':'NOT RUN',report:'docs/m9-token-evaluation.md'}));
 }
 }
-main().catch(()=>{console.error('TOKEN_EVALUATION_FAILED');process.exitCode=1;});
+main().catch(error=>{console.error('TOKEN_EVALUATION_FAILED',error);process.exitCode=1;});
