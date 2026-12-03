@@ -11,6 +11,9 @@ import { parseCourseContext } from '../src/parser/learning.js';
 import { createServer } from '../src/tools/index.js';
 import { LearnUsError } from '../src/errors.js';
 
+// Each case drives real Chromium through several page loads; hosted CI runners are slower than local machines.
+const BROWSER_TEST_TIMEOUT=process.env.CI?45000:15000;
+
 const origin='https://ys.learnus.org';
 const assignment='/mod/assign/view.php';
 const cmid=70;
@@ -125,7 +128,7 @@ it('previews three lines then submits the exact file and text using the assignme
     expect(posts[0].body).toContain('결과 분석');
     await expect(client.submitAssignment(plan.submissionId)).rejects.toMatchObject({code:'SUBMISSION_PLAN_EXPIRED_OR_UNKNOWN'});
   }finally{await host.close();await server.close();await context.close();await rm(file,{force:true});await rmdir(root);}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 it('uploads through the Moodle file picker and finalizes the saved draft after the site declaration is provided',async()=>{
   const {context,client,posts,statement}=await assignmentHarness({draft:true,picker:true});
@@ -142,7 +145,7 @@ it('uploads through the Moodle file picker and finalizes the saved draft after t
     expect(await client.submitAssignment(existing.submissionId,statement)).toMatchObject({state:'submitted'});
     expect(posts.map(post=>post.action)).toEqual(['upload','savesubmission','submit','submit','confirmsubmit']);
   }finally{await context.close();await rm(file,{force:true});await rmdir(root);}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 it('reports the remaining draft after a failed final submission and rejects an expired plan without a second write',async()=>{
   const {context,client,posts,statement}=await assignmentHarness({draft:true,failFinal:true});
@@ -160,7 +163,7 @@ it('reports the remaining draft after a failed final submission and rejects an e
     }finally{clock.mockRestore();}
     expect(posts).toHaveLength(3);
   }finally{await context.close();}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 it('rejects a changed file and an off-origin submission form before sending any data',async()=>{
   const live=await assignmentHarness(),foreign=await assignmentHarness({foreign:true});
@@ -173,7 +176,7 @@ it('rejects a changed file and an off-origin submission form before sending any 
     await expect(foreign.client.prepareAssignmentSubmission({cmid,text:'fixture'})).rejects.toMatchObject({code:'ASSIGNMENT_SUBMISSION_UNAVAILABLE'});
     expect([...live.posts,...foreign.posts]).toEqual([]);
   }finally{await Promise.all([live.context.close(),foreign.context.close()]);await rm(file,{force:true});await rmdir(root);}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 it.each([
   ['before_submit',['savesubmission','submit','confirmsubmit']],
@@ -190,7 +193,7 @@ it.each([
     expect(posts.map(post=>post.action)).toEqual(writes);
     await expect(client.submitAssignment(plan.submissionId)).rejects.toMatchObject({code:'SUBMISSION_PLAN_EXPIRED_OR_UNKNOWN'});
   }finally{await context.close();}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 it('keeps the prepared submission ID after re-login fails',async()=>{
   const {context,client,posts,statement,renew,arm}=await assignmentHarness({draft:true,expire:'before_submit',failRenewal:true});
@@ -203,7 +206,7 @@ it('keeps the prepared submission ID after re-login fails',async()=>{
     expect(await client.submitAssignment(plan.submissionId,statement)).toMatchObject({state:'submitted'});
     expect(posts.map(post=>post.action)).toEqual(['savesubmission','submit','confirmsubmit']);
   }finally{await context.close();}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 it('does not replay a save or finalize a draft when the save redirected to login before verification',async()=>{
   const {context,client,posts,statement,renew,arm}=await assignmentHarness({draft:true,expire:'save_unconfirmed'});
@@ -214,7 +217,7 @@ it('does not replay a save or finalize a draft when the save redirected to login
     expect(renew).toHaveBeenCalledOnce();
     expect(posts.map(post=>post.action)).toEqual(['savesubmission']);
   }finally{await context.close();}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 async function editableSubmission(options:{locked?:boolean;foreignOwner?:boolean;failUpload?:boolean}={}){
   const context=await browser.newContext(),auth=new PlaywrightAuthManager({getCredentials:vi.fn()});
@@ -320,7 +323,7 @@ it('cancels only the current user’s submission and reports repeated cancellati
     expect(foreign.actions).toEqual(['review']);
     expect(locked.actions).toEqual([]);
   }finally{await Promise.all([own.context.close(),foreign.context.close(),locked.context.close()]);}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 it.each(['old.txt','new.txt'])('replaces one attachment with %s and verifies stored content',async name=>{
   const {context,client,actions,snapshot}=await editableSubmission();
@@ -334,7 +337,7 @@ it.each(['old.txt','new.txt'])('replaces one attachment with %s and verifies sto
     expect(snapshot()).toEqual({files:[['keep.txt','keep this'],[name,'new contents']],onlineText:'기존 제출 본문'});
     expect((await client.getAssignment(cmid)).submissionFiles).toEqual(['keep.txt',name]);
   }finally{await context.close();await rm(file,{force:true});await rmdir(root);}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 it('retains all submitted files when replacement upload fails',async()=>{
   const {context,client,actions,snapshot}=await editableSubmission({failUpload:true});
@@ -345,7 +348,7 @@ it('retains all submitted files when replacement upload fails',async()=>{
     expect(actions).toEqual(['delete','upload']);
     expect(snapshot()).toEqual({files:[['old.txt','previous contents'],['keep.txt','keep this']],onlineText:'기존 제출 본문'});
   }finally{await context.close();await rm(file,{force:true});await rmdir(root);}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 it.each([2,1] as const)('plays the actual video at %sx using available controls and reads attendance separately',async expectedRate=>{
   const context=await browser.newContext(),auth=new PlaywrightAuthManager({getCredentials:vi.fn()});
@@ -414,7 +417,7 @@ it.each([2,1] as const)('plays the actual video at %sx using available controls 
       expect(await client.watchVideo({courseId:'7',videoId:'11',mode:'visible'})).toMatchObject({state:'playing'});
     }
   }finally{await context.close();}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 it('finishes real headless playback, closes its pages and reads attendance independently',async()=>{
   const context=await browser.newContext(),auth=new PlaywrightAuthManager({getCredentials:vi.fn()});
@@ -498,7 +501,7 @@ it.each(['session_cookies_missing','no_media_requests','autoplay_blocked'] as co
     expect(visible.pages()).toHaveLength(1);
     expect(JSON.stringify(result)).not.toContain('private-fixture-cookie');
   }finally{await headless.close();await visible.close();}
-},15000);
+},BROWSER_TEST_TIMEOUT);
 
 it('retains the headless failure when a visible fallback cannot open',async()=>{
   const context=await browser.newContext(),auth=new PlaywrightAuthManager({getCredentials:vi.fn()});
@@ -514,4 +517,4 @@ it('retains the headless failure when a visible fallback cannot open',async()=>{
     expect(JSON.stringify(result)).not.toContain('private browser error');
     expect(context.pages()).toHaveLength(0);
   }finally{await context.close();}
-},15000);
+},BROWSER_TEST_TIMEOUT);

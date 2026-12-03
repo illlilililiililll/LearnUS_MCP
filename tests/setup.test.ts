@@ -16,6 +16,9 @@ import { SetupSettings } from '../src/setup/Settings.js';
 import { SetupTerminal } from '../src/setup/Terminal.js';
 import { createServer } from '../src/tools/index.js';
 
+// Real ACL checks start PowerShell for each status call on hosted Windows runners.
+vi.setConfig({testTimeout:process.platform==='win32'?30000:5000});
+
 vi.mock('../src/setup/EnvFile.js',async importOriginal=>
   (await import('./support/env-file.js')).fixtureFileAccess(await importOriginal<typeof import('../src/setup/EnvFile.js')>()));
 

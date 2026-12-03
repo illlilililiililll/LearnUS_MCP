@@ -95,10 +95,11 @@ async function windowsPowerShell(program:string,extra:NodeJS.ProcessEnv={}) {
   return stdout.trim();
 }
 
-export async function windowsDocuments() {
-  const folder=await windowsPowerShell("[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); [Environment]::GetFolderPath('MyDocuments')")
-    .catch(()=>undefined);
-  return folder&&path.isAbsolute(folder)?folder:undefined;
+let documentsLookup:Promise<string|undefined>|undefined;
+export function windowsDocuments() {
+  documentsLookup??=windowsPowerShell("[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); [Environment]::GetFolderPath('MyDocuments')")
+    .then(folder=>folder&&path.isAbsolute(folder)?folder:undefined,()=>undefined);
+  return documentsLookup;
 }
 
 async function windowsAcl(file:string,write:boolean) {
