@@ -4,11 +4,16 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer } from '../src/tools/index.js';
 import { LearnUsClient } from '../src/client/LearnUsClient.js';
 import { PlaywrightAuthManager } from '../src/auth/PlaywrightAuthManager.js';
+import { LearnUsError } from '../src/errors.js';
 it('exposes read-only tools over MCP and contains provider failures', async () => {
-  const auth = new PlaywrightAuthManager({getCredentials:async () => {throw Error('synthetic-private-password');}});
+  const getCredentials=vi.fn().mockRejectedValueOnce(new LearnUsError('CREDENTIALS_MISSING')).mockRejectedValue(new Error('synthetic-private-password'));
+  const auth = new PlaywrightAuthManager({getCredentials});
   const learnus = new LearnUsClient(auth);
   const getCourse = vi.spyOn(learnus,'getCourse').mockResolvedValue({name:'Synthetic',activities:[]});
   const getAssignment = vi.spyOn(learnus,'getAssignment').mockResolvedValue({cmid:12,url:'https://ys.learnus.org/mod/assign/view.php?id=12',extraFields:[],warnings:[]});
+  const cancel=vi.spyOn(learnus,'cancelAssignmentSubmission').mockResolvedValue({cmid:12,state:'cancelled',draftStatus:'absent',submissionStatus:'No attempt'});
+  const replace=vi.spyOn(learnus,'replaceAssignmentFile').mockResolvedValue({cmid:12,state:'file_replaced',draftStatus:'absent',
+    previousFileName:'old.txt',fileName:'new.txt',submissionStatus:'Submitted for grading',submissionFiles:['new.txt']});
   const upcoming = vi.spyOn(learnus,'upcoming').mockResolvedValue({events:[],warnings:[],truncated:false});
   const announcements = vi.spyOn(learnus,'listAnnouncements').mockResolvedValue({items:[],warnings:['NO_ANNOUNCEMENTS_FOUND'],diagnostics:{courseCount:1,announcementWidgetCount:1,emptyCourseCount:1,boardCount:1,boardRequestCount:1,announcementCount:0,parserMismatchCount:0}});
   const announcement = vi.spyOn(learnus,'getAnnouncement').mockResolvedValue({item:{id:'21',moduleId:'11',title:'Synthetic',url:'https://ys.learnus.org/mod/ubboard/article.php?id=11&bwid=21'},warnings:[]});
@@ -28,7 +33,7 @@ it('exposes read-only tools over MCP and contains provider failures', async () =
     expect(client.getServerVersion()?.description).toContain('Primary MCP interface');
     expect(list.tools.find(t=>t.name==='learnus_get_overview')?.description).toContain('generic personal to-do/calendar');
     expect(list.tools.find(t=>t.name==='learnus_auth_status')?.description).toContain('as a prerequisite');
-    expect(list.tools.map(t => t.name)).toEqual(['learnus_auth_status','learnus_list_courses','learnus_get_course','learnus_list_activities','learnus_get_assignment','learnus_upcoming','learnus_list_announcements','learnus_get_announcement','learnus_list_notifications','learnus_list_videos','learnus_get_video_attendance','learnus_get_learning_overview','learnus_list_files','learnus_download_file','learnus_get_overview','learnus_get_weekly_tasks']);
+    expect(list.tools.map(t => t.name)).toEqual(['learnus_auth_status','learnus_list_courses','learnus_get_course','learnus_list_activities','learnus_get_assignment','learnus_prepare_assignment_submission','learnus_submit_assignment','learnus_cancel_assignment_submission','learnus_replace_assignment_file','learnus_upcoming','learnus_list_announcements','learnus_get_announcement','learnus_list_notifications','learnus_list_videos','learnus_get_video_attendance','learnus_watch_video','learnus_get_learning_overview','learnus_list_files','learnus_download_file','learnus_get_overview','learnus_get_weekly_tasks']);
     const weekly=list.tools.find(t=>t.name==='learnus_get_weekly_tasks')!;
     expect(weekly.annotations).toMatchObject({readOnlyHint:true,idempotentHint:true,destructiveHint:false});
     expect(weekly.description).toContain('unrelated personal to-do/calendar');
@@ -51,8 +56,8 @@ it('exposes read-only tools over MCP and contains provider failures', async () =
       const courseId=tool.inputSchema.properties?.courseId;
       if(courseId) expect(courseId).toMatchObject({type:'string',pattern:'^[1-9]\\d*$',description:'Exact Moodle course ID returned by a LearnUs course tool.'});
     }
-    expect(list.tools.filter(t=>t.name!=='learnus_download_file').every(t => t.annotations?.readOnlyHint)).toBe(true);
-    expect(list.tools.find(t=>t.name==='learnus_download_file')?.annotations?.readOnlyHint).toBe(false);
+    expect(list.tools.filter(t=>t.annotations?.readOnlyHint===false).map(t=>t.name))
+      .toEqual(['learnus_submit_assignment','learnus_cancel_assignment_submission','learnus_replace_assignment_file','learnus_watch_video','learnus_download_file']);
     const status = await client.callTool({name:'learnus_auth_status',arguments:{}});
     expect(JSON.stringify(status)).toContain('authenticated');
     const failure = await client.callTool({name:'learnus_list_courses',arguments:{}});
@@ -78,6 +83,14 @@ it('exposes read-only tools over MCP and contains provider failures', async () =
     const invalidAssignment = await client.callTool({name:'learnus_get_assignment',arguments:{cmid:0}});
     expect(invalidAssignment.isError).toBe(true);
     expect(getAssignment).toHaveBeenCalledTimes(1);
+    const cancelled=await client.callTool({name:'learnus_cancel_assignment_submission',arguments:{cmid:12}});
+    expect(cancelled.isError).not.toBe(true);
+    expect(JSON.stringify(cancelled.content)).toContain('cancelled');
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(12);
+    const updated=await client.callTool({name:'learnus_replace_assignment_file',arguments:{cmid:12,currentFileName:'old.txt',filePath:'C:/fixture/new.txt'}});
+    expect(updated.isError).not.toBe(true);
+    expect(JSON.stringify(updated.content)).toContain('file_replaced');
+    expect(replace).toHaveBeenCalledExactlyOnceWith({cmid:12,currentFileName:'old.txt',filePath:'C:/fixture/new.txt'});
     const events = await client.callTool({name:'learnus_upcoming',arguments:{from:'2026-09-01',to:'2026-10-01',courseId:'7'}});
     expect(events.isError).not.toBe(true);
     expect(upcoming).toHaveBeenCalledExactlyOnceWith({from:'2026-09-01',to:'2026-10-01',limit:20,courseId:7});
@@ -105,8 +118,27 @@ it('exposes read-only tools over MCP and contains provider failures', async () =
     expect(aggregate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({courseId:7,includeAssignments:false,maxItemsPerSection:10}));
     aggregate.mockClear();
     expect((await client.callTool({name:'learnus_get_weekly_tasks',arguments:{courseId:'7'}})).isError).not.toBe(true);
-    expect(aggregate).toHaveBeenCalledExactlyOnceWith({courseId:7,includeLearning:true});
+    expect(aggregate).toHaveBeenCalledExactlyOnceWith({courseId:7,includeLearning:true},true);
     expect((await client.callTool({name:'learnus_get_weekly_tasks',arguments:{courseId:'7&delete=1'}})).isError).toBe(true);
     expect(aggregate).toHaveBeenCalledTimes(1);
   } finally { await client.close(); await server.close(); await auth.close(); }
+});
+
+it('returns AUTH_REQUIRED through an aggregate tool when session recovery cannot complete',async()=>{
+  const getCredentials=vi.fn(async()=>{throw new Error('synthetic-private-password');});
+  const auth=new PlaywrightAuthManager({getCredentials}),learnus=new LearnUsClient(auth);
+  auth.session.generation=2;
+  vi.spyOn(learnus,'listActivities').mockRejectedValue(new LearnUsError('SESSION_EXPIRED'));
+  const server=createServer(learnus),host=new Client({name:'expired-overview',version:'1'});
+  const [a,b]=InMemoryTransport.createLinkedPair();
+  await server.connect(a);
+  await host.connect(b);
+  try {
+    const result=await host.callTool({name:'learnus_get_overview',arguments:{courseId:'7',includeAnnouncements:false,includeUpcoming:false}});
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).toContain('AUTH_REQUIRED');
+    expect(JSON.stringify(result)).not.toMatch(/synthetic-private-password|ASSIGNMENTS_UNAVAILABLE|ENDPOINT_UNAVAILABLE/);
+    expect(getCredentials).toHaveBeenCalledOnce();
+    expect(learnus.listActivities).toHaveBeenCalledOnce();
+  }finally{await host.close();await server.close();await auth.close();}
 });

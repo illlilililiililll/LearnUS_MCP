@@ -13,6 +13,9 @@ import { LearnUsError } from '../errors.js';
 import type { AttachmentRef } from '../models/Attachment.js';
 import type { CourseContextIndex } from '../models/Learning.js';
 import { learnUsUrl } from '../normalize.js';
+import { semesterDirectory } from '../parser/semester.js';
+import { assertActiveSession, isLoginUrl } from '../parser/session.js';
+import type { SetupSettings } from '../setup/Settings.js';
 
 export function safeName(value:string):string {
   const clean=value.normalize('NFC').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').replace(/^[. ]+|[. ]+$/g,'').slice(0,150).replace(/[. ]+$/g,'');
@@ -30,9 +33,11 @@ export function dispositionFileName(disposition:string):string|undefined {
 export function below(root:string,target:string):boolean {
   const rel=path.relative(root,target);return !!rel&&!rel.startsWith(`..${path.sep}`)&&rel!=='..'&&!path.isAbsolute(rel);
 }
-export function downloadDirectory(root:string,course:Pick<CourseContextIndex,'courseId'|'courseName'|'courseCode'|'semester'>):string {
-  const semester=course.semester&&/^20\d{2}-[12]$/.test(course.semester)?course.semester:'unknown-semester';
-  const target=path.resolve(root,semester,`${safeName(course.courseName||'course')} (${safeName(course.courseCode||`course-${course.courseId}`)})`);
+export function downloadDirectory(root:string,course:Pick<CourseContextIndex,'courseId'|'courseName'|'courseCode'|'semester'>,
+  structure:'semester/course'|'course'='semester/course'):string {
+  const parent=structure==='course'?root:path.join(root,semesterDirectory(course.semester));
+  const name=safeName(course.courseName||'course'),suffix=` (${safeName(course.courseCode||`course-${course.courseId}`)})`;
+  const target=path.resolve(parent,name.toLowerCase().endsWith(suffix.toLowerCase())?name:`${name}${suffix}`);
   if(!below(path.resolve(root),target))throw new LearnUsError('PARSE_ERROR');return target;
 }
 export async function publishDownloaded(temporary:string,directory:string,name:string):Promise<string> {
@@ -52,6 +57,7 @@ export function fileUrl(value:string):URL|undefined {
 export function sourceFileUrl(value:string,source:AttachmentRef['sourceType']):URL|undefined {
   const url=fileUrl(value);if(!url)return;
   if(source==='assignment'&&(!/^\/pluginfile\.php\/\d+\/mod_assign\/introattachment\/0\/.+/.test(url.pathname)||url.searchParams.get('forcedownload')!=='1'))return;
+  if(source==='board'&&!/^\/pluginfile\.php\/\d+\/mod_ubboard\//.test(url.pathname))return;
   return url;
 }
 export function downloadHeaders(source:AttachmentRef['sourceType'],headers:IncomingHttpHeaders,max:number){
@@ -62,7 +68,9 @@ export function downloadHeaders(source:AttachmentRef['sourceType'],headers:Incom
 }
 export function attachmentLinks(html:string,source:AttachmentRef['sourceType']):{url:string;name:string}[] {
   const $=load(html);$('script,style,nav,footer,form,.modal').remove();
-  const scope=source==='assignment'?$('#intro,.activity-description'):source==='announcement'?$('.ubboard_view .files,.ubboard_view .content'):$('.course-content');
+  const scope=source==='assignment'?$('#intro,.activity-description'):source==='announcement'||source==='board'
+    ?$('.ubboard_view .files,.ubboard_view .attachments,.ubboard_view .content,article[data-articleid] .files,article[data-articleid] .attachments,article[data-articleid] .article-content')
+    :$('.course-content');
   const found=new Map<string,{url:string;name:string}>();
   scope.find('a[href]').each((_,e)=>{const url=contentUrl($(e).attr('href')||'',true);if(url&&sourceFileUrl(url,source)){
     let fallback='attachment';try{fallback=decodeURIComponent(new URL(url).pathname.split('/').at(-1)||fallback);}catch{/* Keep safe fallback. */}
@@ -70,6 +78,7 @@ export function attachmentLinks(html:string,source:AttachmentRef['sourceType']):
   }});return [...found.values()];
 }
 export class FileClient {
+  constructor(private readonly settings?:SetupSettings) {}
   private registry=new Map<string,{ref:AttachmentRef;url:string}>();
   register(url:string,name:string,sourceType:AttachmentRef['sourceType'],courseId:string,parentId?:string):AttachmentRef {
     const valid=sourceFileUrl(url,sourceType);if(!valid||!/^\d+$/.test(courseId))throw new LearnUsError('PARSE_ERROR');
@@ -77,10 +86,15 @@ export class FileClient {
     const ref:AttachmentRef={fileId:randomUUID(),fileName:safeName(name),sourceType,courseId,parentId,downloadable:true};
     this.registry.set(ref.fileId,{ref,url:valid.href});return {...ref};
   }
-  courseId(fileId:string):string {const entry=this.registry.get(fileId);if(!entry)throw new LearnUsError('PARSE_ERROR');return entry.ref.courseId;}
-  requestUrl(fileId:string):string {const entry=this.registry.get(fileId);if(!entry)throw new LearnUsError('PARSE_ERROR');return entry.url;}
+  private entry(fileId:string) {
+    const entry=this.registry.get(fileId);
+    if(!entry)throw new LearnUsError('FILE_ID_EXPIRED_OR_UNKNOWN');
+    return entry;
+  }
+  courseId(fileId:string):string {return this.entry(fileId).ref.courseId;}
+  requestUrl(fileId:string):string {return this.entry(fileId).url;}
   async download(fileId:string,context:BrowserContext,course:CourseContextIndex) {
-    const entry=this.registry.get(fileId);if(!entry)throw new LearnUsError('PARSE_ERROR');
+    const entry=this.entry(fileId);
     const max=Number(process.env.LEARNUS_MAX_DOWNLOAD_BYTES||50*1024*1024);
     if(!Number.isSafeInteger(max)||max<=0)throw new LearnUsError('PARSE_ERROR');
     let url=entry.url;
@@ -94,18 +108,36 @@ export class FileClient {
       });
       const status=response.statusCode||0;
       if([301,302,303,307,308].includes(status)){
-        const location=response.headers.location;response.destroy();if(!location)throw new LearnUsError('ENDPOINT_UNAVAILABLE');
-        const next=new URL(location,url);if(/\/(?:login|passni)\//.test(next.pathname))throw new LearnUsError('SESSION_EXPIRED');
+        const location=response.headers.location;
+        response.destroy();
+        const next=location&&URL.canParse(location,url)?new URL(location,url):undefined;
+        if(next&&isLoginUrl(next.href))throw new LearnUsError('SESSION_EXPIRED');
+        if(!next)assertActiveSession(status,url);
+        if(!next||!sourceFileUrl(next.href,entry.ref.sourceType))throw new LearnUsError('ENDPOINT_UNAVAILABLE');
         url=next.href;continue;
       }
       if(status===401){response.destroy();throw new LearnUsError('SESSION_EXPIRED');}
+      if(/\bhtml\b/i.test(String(response.headers['content-type']||''))){
+        try{
+          const chunks:Buffer[]=[];
+          let bytes=0;
+          for await(const chunk of response){
+            const part=Buffer.from(chunk).subarray(0,32768-bytes);
+            chunks.push(part);
+            bytes+=part.length;
+            if(bytes>=32768)break;
+          }
+          assertActiveSession(status,url,Buffer.concat(chunks).toString('utf8'));
+        }finally{response.destroy();}
+        throw new LearnUsError('ENDPOINT_UNAVAILABLE');
+      }
       if(status!==200){response.destroy();throw new LearnUsError('ENDPOINT_UNAVAILABLE');}
       let metadata:ReturnType<typeof downloadHeaders>;
       try{metadata=downloadHeaders(entry.ref.sourceType,response.headers,max);}catch(error){response.destroy();throw error;}
       const {mime,disposition}=metadata;
       try {
-      const root=path.resolve(process.env.LEARNUS_DOWNLOAD_ROOT||path.join(os.homedir(),'Documents','LearnUS'));
-      const directory=downloadDirectory(root,course);
+      const root=path.resolve(this.settings?.get('downloadRoot')??(process.env.LEARNUS_DOWNLOAD_ROOT||path.join(os.homedir(),'Documents','LearnUS')));
+      const directory=downloadDirectory(root,course,this.settings?.get('folderStructure'));
       await mkdir(root,{recursive:true});const rootReal=await realpath(root);
       // Reject symlink/junction descendants rather than following them outside the selected root.
       let component=root;

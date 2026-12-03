@@ -1,37 +1,58 @@
-import type { APIResponse, BrowserContext } from 'playwright';
+import type { BrowserContext } from 'playwright';
 import { load } from 'cheerio';
 import { ORIGIN } from '../parser/dashboard.js';
 import { LearnUsError } from '../errors.js';
 import { learnusId } from '../models/Announcement.js';
 import { record } from './MoodleAjaxClient.js';
 import { getText, type HttpTextResponse } from './HttpText.js';
+import { assertActiveSession, isSessionErrorCode } from '../parser/session.js';
+import { learnUsUrl } from '../normalize.js';
 async function readResponse(response: HttpTextResponse): Promise<string> {
-    if (response.status === 401) throw new LearnUsError('SESSION_EXPIRED');
-    const url = new URL(response.url);
-    if (url.origin !== ORIGIN || /\/(?:login|passni)\//.test(url.pathname)) throw new LearnUsError('SESSION_EXPIRED');
+    assertActiveSession(response.status,response.url,response.text);
     const text = response.text;
-    if (/^\s*</.test(text)) {
-      const $ = load(text);
-      if ($('#loginId, #loginPasswd, form[action*="/login/"] input[type="password"], body.notloggedin').length) throw new LearnUsError('SESSION_EXPIRED');
-    }
-    if (!response.ok) throw new LearnUsError('ENDPOINT_UNAVAILABLE');
+    if (!response.ok || !learnUsUrl(response.url)) throw new LearnUsError('ENDPOINT_UNAVAILABLE');
     return text;
-}
-async function readApiResponse(response:APIResponse):Promise<string>{
-  try{return readResponse({status:response.status(),ok:response.ok(),url:response.url(),text:await response.text()});}
-  finally{await response.dispose();}
 }
 function id(value: string) {
   if (!learnusId.safeParse(value).success) throw new LearnUsError('PARSE_ERROR');
   return value;
 }
 export class CoursemosClient {
-  async getCompletionHtml(context:BrowserContext,courseId:string) {
-    const response=await getText(context,`${ORIGIN}/report/ubcompletion/progress.php?id=${id(courseId)}`);
+  async getCompletionHtml(context:BrowserContext,courseId:string,reportUrl?:string) {
+    const response=await getText(context,reportUrl??`${ORIGIN}/report/ubcompletion/progress.php?id=${id(courseId)}`);
     return {html:await readResponse(response),url:response.url};
+  }
+  completionReportLinks(html:string,baseUrl:string,courseId:string):string[] {
+    const $=load(html),links=new Set<string>();
+    const addLink=(href:string|undefined)=>{
+      if(!href||!URL.canParse(href,baseUrl))return;
+      const destination=learnUsUrl(new URL(href,baseUrl).href);
+      if(!destination||!/^\/report\/ubcompletion\/user_progress(?:_a)?\.php$/.test(destination.pathname))return;
+      const params=destination.searchParams;
+      const owners=['id','courseid','course'].flatMap(key=>params.getAll(key));
+      if(!owners.length||owners.some(owner=>owner!==courseId)||
+        [...params].some(([key,value])=>params.getAll(key).length>1||
+          (key==='lang'?!/^(?:ko|en)$/.test(value):!['id','courseid','course','userid','user','group','page'].includes(key)||!/^\d+$/.test(value))))return;
+      links.add(destination.href);
+    };
+    $('a[href],iframe[src],[data-src],[data-url],[data-href],option[value]').each((_,node)=>{
+      const el=$(node);
+      addLink(el.attr('src')||el.attr('href')||el.attr('data-src')||el.attr('data-url')||el.attr('data-href')||el.attr('value'));
+    });
+    for(const script of $('script:not([src])').toArray()){
+      const source=$(script).text().replace(/\\\//g,'/').replace(/\\u0026|&amp;/gi,'&');
+      for(const match of source.matchAll(/["']([^"'<>\\\s]*user_progress(?:_a)?\.php\?[^"'<>\\\s]+)["']/gi))addLink(match[1]);
+    }
+    return [...links].sort((a,b)=>Number(b.includes('user_progress_a.php'))-Number(a.includes('user_progress_a.php')));
+  }
+  defaultCompletionReportLinks(courseId:string):string[] {
+    return ['user_progress_a.php','user_progress.php'].map(page=>`${ORIGIN}/report/ubcompletion/${page}?id=${id(courseId)}`);
   }
   async getCourseHtml(context: BrowserContext, courseId: string): Promise<string> {
     return readResponse(await getText(context,`${ORIGIN}/course/view.php?id=${id(courseId)}`));
+  }
+  async getQuizView(context: BrowserContext, quizId: string): Promise<string> {
+    return readResponse(await getText(context,ORIGIN+'/mod/quiz/view.php?id='+id(quizId)));
   }
   async getBoard(context: BrowserContext, moduleId: string, page = 0): Promise<string> {
     if (!Number.isSafeInteger(page) || page < 0) throw new LearnUsError('PARSE_ERROR');
@@ -43,17 +64,23 @@ export class CoursemosClient {
   async getNotificationHtml(context: BrowserContext, sesskey: string | undefined): Promise<string | undefined> {
     if (!sesskey) throw new LearnUsError('SESSION_EXPIRED');
     // This class has no generic action method: state-changing notification actions cannot be selected.
-    const text = await readApiResponse(await context.request.post(`${ORIGIN}/theme/coursemosv2/action.php`,{
+    const response = await context.request.post(`${ORIGIN}/theme/coursemosv2/action.php`,{
       form:{type:'userInfoNotifications',sesskey},timeout:30000,
       headers:{Origin:ORIGIN,Referer:`${ORIGIN}/`,'X-Requested-With':'XMLHttpRequest'},
-    }));
-    if (/^\s*</.test(text)) return text;
+    });
+    try {
+    assertActiveSession(response.status(),response.url());
+    const text=await response.text();
+    assertActiveSession(response.status(),response.url(),text);
+    if (/^\s*</.test(text)) return readResponse({status:response.status(),url:response.url(),ok:response.ok(),text});
     let payload: unknown;
-    try { payload = JSON.parse(text); } catch { return; }
-    if (typeof payload === 'string') return payload;
+    try { payload = JSON.parse(text); } catch { if(!response.ok())throw new LearnUsError('ENDPOINT_UNAVAILABLE');return; }
     const data = record(payload), error = record(data.exception).errorcode ?? data.errorcode;
-    if (['invalidsesskey','requireloginerror','notloggedin','servicerequireslogin'].includes(String(error)) || [401,'401'].includes(data.code as string | number)) throw new LearnUsError('SESSION_EXPIRED');
-    if (error || data.error || (data.code !== undefined && String(data.code) !== '100')) throw new LearnUsError('ENDPOINT_UNAVAILABLE');
-    return typeof data.html === 'string' ? data.html : undefined;
+    if (isSessionErrorCode(error)||isSessionErrorCode(data.code)||[401,'401',303,'303'].includes(data.code as string|number)) throw new LearnUsError('SESSION_EXPIRED');
+    const html=typeof payload==='string'?payload:typeof data.html==='string'?data.html:undefined;
+    if(html)assertActiveSession(200,ORIGIN,html);
+    if (!response.ok()||!learnUsUrl(response.url())||error||data.error||(data.code!==undefined&&String(data.code)!=='100')) throw new LearnUsError('ENDPOINT_UNAVAILABLE');
+    return html;
+    } finally { await response.dispose(); }
   }
 }

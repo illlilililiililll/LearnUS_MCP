@@ -7,7 +7,8 @@ import { AssignmentAttachmentAdapter, FileClient, attachmentLinks, below, dispos
 describe('local download security',()=>{
   it('sanitizes traversal, absolute syntax and Windows reserved names',()=>{
     expect(safeName('../CON:<x>.pdf')).not.toMatch(/[<>:"/\\|?*]/);expect(safeName('CON')).toBe('_CON');
-    const root=path.resolve('safe-root'),target=downloadDirectory(root,{courseId:'7',courseName:'../Course',courseCode:'A/B',semester:'2026-2'});
+    expect(safeName('한글?.pdf'.normalize('NFD'))).toBe('한글_.pdf');
+    const root=path.resolve('safe-root'),target=downloadDirectory(root,{courseId:'7',courseName:'../Course',courseCode:'A/B',semester:{year:2026,term:2,source:'learnus'}});
     expect(below(root,target)).toBe(true);expect(target).toContain(`2026-2${path.sep}`);
     expect(fileUrl('https://evil.example/pluginfile.php/1/x')).toBeUndefined();expect(fileUrl('https://ys.learnus.org/mod/ubfile/view.php?id=2&delete=1')).toBeUndefined();
   });

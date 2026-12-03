@@ -1,55 +1,109 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { chromium, type Browser } from 'playwright';
 import { PlaywrightAuthManager } from '../src/auth/PlaywrightAuthManager.js';
+import { LearnUsClient } from '../src/client/LearnUsClient.js';
 let browser: Browser;
 beforeAll(async () => { browser = await chromium.launch({headless:true}); });
 afterAll(async () => { await browser?.close(); });
 
-it.each(['success', 'rejected', 'challenge', 'http_error'] as const)('runs the actual browser SSO flow: %s', async mode => {
+it.each(['success', 'rejected', 'challenge', 'result_challenge', 'result_rejected', 'http_error', 'network_error'] as const)('runs the actual browser SSO flow: %s', async mode => {
   const context = await browser.newContext();
-  const auth = new PlaywrightAuthManager({getCredentials:async () => ({id:'synthetic-id',password:'synthetic-private'})});
+  const getCredentials=vi.fn(async () => ({id:'synthetic-id',password:'synthetic-private'}));
+  const auth = new PlaywrightAuthManager({getCredentials});
   const authenticated = '<script>M.cfg={sesskey:"synthetic-session"}</script><a href="/login/logout.php">Logout</a>';
   vi.spyOn(auth.session,'getContext').mockResolvedValue(context);
-  vi.spyOn(context.request,'get').mockResolvedValue({ok:() => true,status:() => 200,text:async () => authenticated,url:() => 'https://ys.learnus.org/',dispose:async () => {}} as never);
+  const api=vi.spyOn(context.request,'get').mockResolvedValue({ok:() => true,status:() => 200,text:async () => authenticated,url:() => 'https://ys.learnus.org/',dispose:async () => {}} as never);
   let callbackReached = false;
   let entryFromHome = false;
+  let entryHasSession = false;
+  let initialLanguage:string|null|undefined;
   const navigations: string[] = [];
   // All browser requests are synthetic; no actual LearnUs/SSO requests or credentials.
   await context.route('**/*', async route => {
-    const path = new URL(route.request().url()).pathname;
+    const url=new URL(route.request().url()),path=url.pathname;
+    if(path==='/'&&route.request().isNavigationRequest()&&initialLanguage===undefined)initialLanguage=url.searchParams.get('lang');
     if (route.request().isNavigationRequest()) navigations.push(path);
+    if (path === '/' && mode === 'network_error') return route.abort('namenotresolved');
     if(path === '/passni/sso/spLogin2.php') {
       entryFromHome = route.request().headers().referer === 'https://ys.learnus.org/';
-      if (!entryFromHome || mode === 'http_error') return route.fulfill({status:403,body:'Denied'});
+      entryHasSession = (await route.request().allHeaders()).cookie?.includes('MoodleSession=fixture-home') ?? false;
+      if (!entryFromHome || !entryHasSession || mode === 'http_error') return route.fulfill({status:403,body:'Denied'});
       return route.fulfill({contentType:'text/html; charset=utf-8',body:'<body onload="document.forms[0].submit()"><form method="post" action="https://infra.yonsei.ac.kr/sso/PmSSOService"></form></body>'});
     }
     if(path === '/sso/PmSSOService') return route.fulfill({contentType:'text/html; charset=utf-8',body:`
-      <form method="post" action="/sso/PmSSOAuthService"><input id="loginId"><input id="loginPasswd" type="password"><a id="loginBtn" href="#">Login</a></form>
+      <form method="post" action="/sso/PmSSOAuthService"><input id="loginId"><input id="loginPasswd" type="password"><input type="hidden" name="E2" value="synthetic-encrypted"><a id="loginBtn" href="#">Login</a></form>
       <img src="/delayed-image">
       <script>window.onload=()=>{ document.querySelector('#loginBtn').onclick=()=>{
-        ${mode === 'success' ? 'document.querySelector("form").submit();' : `alert('${mode === 'challenge' ? '추가 인증번호' : 'synthetic-private rejection'}');`}
+        ${mode === 'success' || mode.startsWith('result_') ? 'document.querySelector("form").submit();' : `alert('${mode === 'challenge' ? '추가 인증번호' : 'synthetic-private rejection'}');`}
         return false;
       }; };</script>`});
     if(path === '/delayed-image') { await new Promise(resolve => setTimeout(resolve,300)); return route.fulfill({status:204}); }
-    if(path === '/sso/PmSSOAuthService') return route.fulfill({contentType:'text/html; charset=utf-8',body:'<body onload="document.forms[0].submit()"><form method="post" action="https://ys.learnus.org/passni/sso/spLoginData.php"></form></body>'});
+    if(path === '/sso/PmSSOAuthService') {
+      if (mode === 'result_rejected') return route.fulfill({contentType:'text/html; charset=utf-8',body:'<main>로그인 실패: synthetic-private</main>'});
+      const body = mode === 'result_challenge'
+        ? '<label>Verification code <input autocomplete="one-time-code"></label>'
+        : '<body onload="document.forms[0].submit()"><form method="post" action="https://ys.learnus.org/passni/sso/spLoginData.php"></form></body>';
+      return route.fulfill({contentType:'text/html; charset=utf-8',body});
+    }
     if(path === '/passni/sso/spLoginData.php') { callbackReached = true; return route.fulfill({contentType:'text/html; charset=utf-8',body:'<body onload="location.href=\'/\'"></body>'}); }
-    if(path === '/') return route.fulfill({contentType:'text/html; charset=utf-8',body:callbackReached ? authenticated : '<a href="/passni/sso/spLogin2.php">Login</a>'});
+    if(path === '/') return route.fulfill({contentType:'text/html; charset=utf-8',headers:{'set-cookie':'MoodleSession=fixture-home; Path=/; Secure; HttpOnly'},body:callbackReached ? authenticated : '<a href="/passni/sso/spLogin2.php">Login</a>'});
     return route.abort();
   });
   try {
+    if (mode === 'network_error') {
+      await expect(auth.ensureAuthenticated()).rejects.toThrow('NETWORK_ERROR');
+      expect(auth.loginDiagnostics).toMatchObject({reason:'network_error',requestFailures:1,ssoPostSent:false,documentStatus:0});
+      expect(navigations).toEqual(['/']);
+      expect(initialLanguage).toBe('ko');
+      return;
+    }
     if(mode === 'success') {
-      await Promise.all([auth.ensureAuthenticated(),auth.ensureAuthenticated(),auth.ensureAuthenticated()]);
+      const [status]=await Promise.all([auth.status(),auth.ensureAuthenticated(),auth.ensureAuthenticated()]);
+      expect(status).toMatchObject({authenticated:true,lastLoginAt:expect.stringMatching(/\+09:00$/),autoReloginEnabled:true});
       expect(auth.session.generation).toBe(1);
       expect(auth.loginDiagnostics).toMatchObject({reason:'authenticated',ssoPostSent:true,callbackSeen:true});
+      vi.spyOn(auth.session,'active','get').mockReturnValue(true);
+      callbackReached=false;
+      const articleRequests:number[]=[];
+      api.mockImplementation(async value=>{
+        const url=new URL(String(value)),isArticle=url.pathname==='/mod/ubboard/article.php';
+        const status=!callbackReached?isArticle?303:401:200;
+        if(isArticle)articleRequests.push(status);
+        return {ok:()=>status===200,status:()=>status,url:()=>url.href,dispose:async()=>undefined,
+          text:async()=>isArticle?'<article><h2>Notice</h2><div class="content">Fixture</div></article>':authenticated} as never;
+      });
+      const client=new LearnUsClient(auth);
+      const notices=await Promise.all([client.getAnnouncement('11','21'),client.getAnnouncement('11','22')]);
+      expect(notices.map(notice=>notice.item?.title)).toEqual(['Notice','Notice']);
+      expect(articleRequests.sort()).toEqual([200,200,303,303]);
+      expect(auth.session.generation).toBe(2);
+      expect(getCredentials).toHaveBeenCalledTimes(2);
+      const previous=await auth.status();
+      expect(previous).toMatchObject({authenticated:true,lastLoginAt:expect.stringMatching(/\+09:00$/),autoReloginEnabled:true});
+      callbackReached=false;
+      expect(await auth.status()).toMatchObject({authenticated:true,lastLoginAt:expect.any(String),autoReloginEnabled:true});
+      expect(auth.session.generation).toBe(3);
+      expect(getCredentials).toHaveBeenCalledTimes(3);
     } else if (mode === 'http_error') {
       await expect(auth.ensureAuthenticated()).rejects.toThrow('NETWORK_ERROR');
       expect(auth.loginDiagnostics).toMatchObject({stage:'sso_entry',reason:'http_error',documentStatus:403,clicked:false});
+    } else if (mode === 'result_challenge') {
+      await expect(auth.ensureAuthenticated()).rejects.toThrow('AUTH_CHALLENGE_REQUIRED');
+      expect(auth.loginDiagnostics).toMatchObject({stage:'sso_result',reason:'challenge',ssoPostSent:true,callbackSeen:false});
+    } else if (mode === 'result_rejected') {
+      await expect(auth.ensureAuthenticated()).rejects.toThrow('AUTH_FAILED');
+      expect(auth.loginDiagnostics).toMatchObject({stage:'sso_result',reason:'sso_rejected',ssoPostSent:true,ssoHasEncryptedField:true,callbackSeen:false,documentStatus:200,
+        ssoResultPage:{loaded:true,relayForm:false,verificationMessage:false,rejectionMessage:true}});
+      expect(navigations.filter(path => path === '/sso/PmSSOAuthService')).toHaveLength(1);
+      expect(auth.session.generation).toBe(0);
     } else {
       await expect(auth.ensureAuthenticated()).rejects.toThrow(mode === 'challenge' ? 'AUTH_CHALLENGE_REQUIRED' : 'AUTH_FAILED');
       expect(auth.loginDiagnostics).toMatchObject({reason:mode === 'challenge' ? 'challenge' : 'dialog',ssoPostSent:false});
     }
     expect(entryFromHome).toBe(true);
-    expect(navigations[0]).toBe('/passni/sso/spLogin2.php');
+    expect(entryHasSession).toBe(true);
+    expect(initialLanguage).toBe('ko');
+    expect(navigations.slice(0, 2)).toEqual(['/', '/passni/sso/spLogin2.php']);
     expect(JSON.stringify(auth.loginDiagnostics)).not.toMatch(/synthetic|password|sesskey/);
   } finally { await context.close(); }
 }, 15000);

@@ -1,0 +1,9 @@
+{
+  "name": "learnus-mcp-bin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "learnus-mcp": "./cli.mjs"
+  }
+}

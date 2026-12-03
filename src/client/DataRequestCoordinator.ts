@@ -43,8 +43,8 @@ export class DataRequestCoordinator {
   cacheHit():void{this.metrics.cacheHits++;}
   cacheMiss():void{this.metrics.cacheMisses++;}
   coalesced():void{this.metrics.coalescedRequests++;}
-  private async permit():Promise<void>{if(this.active<this.max){this.active++;return;}await new Promise<void>(resolve=>this.waiters.push(resolve));this.active++;}
-  private release():void{this.active--;this.waiters.shift()?.();}
+  private async permit():Promise<void>{if(this.active<this.max){this.active++;return;}await new Promise<void>(resolve=>this.waiters.push(resolve));}
+  private release():void{const next=this.waiters.shift();if(next)next();else this.active--;}
   async run<T>(input:{method:string;url:string;body?:unknown;generation:number;category:RequestCategory;coalesce?:boolean},work:()=>Promise<T>):Promise<T>{
     const key=requestIdentity(input.method,input.url,input.body,input.generation);
     if(input.coalesce!==false){const active=this.flights.get(key);if(active){this.metrics.coalescedRequests++;return structuredClone(await active) as T;}}

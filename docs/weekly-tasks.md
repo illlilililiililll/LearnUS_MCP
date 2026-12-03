@@ -1,6 +1,8 @@
 # LearnUs weekly task discovery
 
-`learnus_get_weekly_tasks({courseId?:string,from?:string,to?:string})` calls the existing overview once with `includeLearning:true`. No new parser, authentication, network, cache, or task classifier is introduced. Omitting dates inherits the Korea Monday–Sunday range. Public Tool count: 16.
+`learnus_get_weekly_tasks({courseId?:string,from?:string,to?:string})` calls the overview with `includeLearning:true`. The default range starts today in Asia/Seoul and includes the date 14 days later. Confirmed unsubmitted assignments due earlier in the current week are also included, starting on Monday. Explicit dates take precedence. When the response is trimmed, confirmed unsubmitted assignments remain included. Assignment, learning, and scheduled activity rows carry a display course name when LearnUs supplies one.
+
+`truncatedSections` lists sections that reached an item limit, along with each limit, the count returned, and the count omitted when known. For example, returning 10 of 12 resources reports an omission count of 2. `warningDetails` includes the `cmid`, `courseId` and reason for each `ASSIGNMENT_DATE_UNRECOGNIZED` warning.
 
 The response retains the overview schema: assignments/resources retain their classifications, learning retains actionable/completed/unknown groups, announcements are informational, and calendar entries are schedule evidence rather than proof of unfinished work. Existing source limits, date coverage and partial-failure warnings also apply. Notifications are not fetched by default. Completed/informational items must not be presented as required tasks.
 

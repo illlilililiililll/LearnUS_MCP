@@ -4,13 +4,18 @@ permissions:
   contents: read
 jobs:
   non-live:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
       LEARNUS_INTEGRATION: '0'
       LEARNUS_DOWNLOAD_INTEGRATION: '0'
       LEARNUS_ID: ''
       LEARNUS_PASSWORD: ''
+      LEARNUS_VERIFY_WINDOWS_ACL: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -18,10 +23,18 @@ jobs:
           node-version: '22.19.0'
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx --offline learnus-mcp --help
+      - if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+      - if: runner.os != 'Linux'
+        run: npx playwright install chromium
       - run: npm run build
       - run: npm run lint
       - run: npm test
-      - run: npm run test:browser
-      - run: npm run test:inspector
-      - run: npm run evaluate:tokens
+      - run: npm run test:installer
+      - if: runner.os == 'Linux'
+        run: npm run test:browser
+      - if: runner.os == 'Linux'
+        run: npm run test:inspector
+      - if: runner.os == 'Linux'
+        run: npm run evaluate:tokens

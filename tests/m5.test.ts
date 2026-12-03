@@ -118,8 +118,8 @@ it('only posts the notification read action and never downloads attachments or f
   await expect(h.client.getAnnouncement('11&action=delete','22')).rejects.toThrow('PARSE_ERROR');
   expect(h.get).toHaveBeenCalledTimes(1);
 });
-it('reuses the shared retry once after a notification sesskey expires',async()=>{
-  const h = harness(()=>''), response = {url:()=> 'https://ys.learnus.org/theme/coursemosv2/action.php',status:()=>200,ok:()=>true,dispose:vi.fn(),text:async()=>JSON.stringify({errorcode:'invalidsesskey',message:'synthetic-private'})};
+it.each([200,403])('reuses the shared retry once after a notification sesskey expires (HTTP %s)',async status=>{
+  const h = harness(()=>''), response = {url:()=> 'https://ys.learnus.org/theme/coursemosv2/action.php',status:()=>status,ok:()=>status===200,dispose:vi.fn(),text:async()=>JSON.stringify({errorcode:'invalidsesskey',message:'synthetic-private'})};
   h.post.mockResolvedValueOnce(response);
   h.ensure.mockImplementation(async generation=>{if(generation!==undefined)h.auth.session.sesskey='synthetic-new';});
   expect((await h.client.listNotifications()).items).toHaveLength(2);
@@ -149,6 +149,6 @@ it('does not request boards when inline previews satisfy the limit',async()=>{
 it('reports repeated authentication expiry separately from empty notifications',async()=>{
   const h = harness(()=>''), response = {url:()=> 'https://ys.learnus.org/theme/coursemosv2/action.php',status:()=>200,ok:()=>true,dispose:vi.fn(),text:async()=>JSON.stringify({errorcode:'invalidsesskey'})};
   h.post.mockResolvedValue(response);
-  await expect(h.client.listNotifications()).rejects.toThrow('SESSION_EXPIRED');
+  await expect(h.client.listNotifications()).rejects.toThrow('AUTH_REQUIRED');
   expect(h.post).toHaveBeenCalledTimes(2);
 });

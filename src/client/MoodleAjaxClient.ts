@@ -1,6 +1,7 @@
 import type { BrowserContext } from 'playwright';
 import { LearnUsError } from '../errors.js';
 import { ORIGIN } from '../parser/dashboard.js';
+import { assertActiveSession, isSessionErrorCode } from '../parser/session.js';
 
 export interface ActionEventsArgs {
   timesortfrom: number;
@@ -23,22 +24,19 @@ export class MoodleAjaxClient {
       headers:{'Content-Type':'application/json', Origin:ORIGIN, Referer:`${ORIGIN}/`, 'X-Requested-With':'XMLHttpRequest'},
     });
     try {
-      if (response.status() === 401) throw new LearnUsError('SESSION_EXPIRED');
-      if (!response.ok()) throw new LearnUsError('NETWORK_ERROR');
-      const url = new URL(response.url());
-      if (url.origin !== ORIGIN || /\/(login|passni)\//.test(url.pathname)) throw new LearnUsError('SESSION_EXPIRED');
+      assertActiveSession(response.status(),response.url());
       const text = await response.text();
+      assertActiveSession(response.status(),response.url(),text);
       let payload: unknown;
       try { payload = JSON.parse(text); }
       catch {
-        if (/<(?:html|form|input)\b/i.test(text) && /loginPasswd|name=["']password["']|\/login\/index\.php/.test(text)) throw new LearnUsError('SESSION_EXPIRED');
-        throw new LearnUsError('PARSE_ERROR');
+        throw new LearnUsError(response.ok()?'PARSE_ERROR':'NETWORK_ERROR');
       }
       const envelope = record(Array.isArray(payload) ? payload[0] : payload);
       const exception = record(envelope.exception);
       const code = exception.errorcode ?? envelope.errorcode;
-      if (['invalidsesskey','requireloginerror','notloggedin','servicerequireslogin'].includes(String(code))) throw new LearnUsError('SESSION_EXPIRED');
-      if (envelope.error || code || envelope.exception) throw new LearnUsError('NETWORK_ERROR');
+      if (isSessionErrorCode(code)) throw new LearnUsError('SESSION_EXPIRED');
+      if (!response.ok()||new URL(response.url()).origin!==ORIGIN||envelope.error||code||envelope.exception) throw new LearnUsError('NETWORK_ERROR');
       const events = record(envelope.data).events;
       if (!Array.isArray(payload) || payload.length !== 1 || !Array.isArray(events)) throw new LearnUsError('PARSE_ERROR');
       return events;

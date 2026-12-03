@@ -9,6 +9,7 @@ export const upcomingInput = z.object({
 export type UpcomingInput = z.input<typeof upcomingInput>;
 export interface CalendarEvent {
   cmid?:number;
+  instanceId?:number;
   id: number;
   timesort: number;
   date: string;

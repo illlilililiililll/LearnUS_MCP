@@ -10,7 +10,7 @@ export function integrationFailure(prefix:string,checkpoint:string,error:unknown
     : `${prefix}_REQUEST_FAILED ${checkpoint} ${safeCode(error)} ${JSON.stringify(diagnostics)}`;
 }
 export function mcpError(value:unknown):LearnUsError {
-  const allowed=['CREDENTIALS_MISSING','AUTH_FAILED','AUTH_CHALLENGE_REQUIRED','SESSION_EXPIRED','NETWORK_ERROR','PARSE_ERROR','ENDPOINT_UNAVAILABLE','DOWNLOAD_TOO_LARGE'];
+  const allowed=['CREDENTIALS_MISSING','AUTH_FAILED','AUTH_CHALLENGE_REQUIRED','SESSION_EXPIRED','NETWORK_ERROR','PARSE_ERROR','ENDPOINT_UNAVAILABLE','DOWNLOAD_TOO_LARGE','NOT_FOUND','FILE_ID_EXPIRED_OR_UNKNOWN','INVALID_DATE_RANGE'];
   let code='NETWORK_ERROR';
   try{const parsed=JSON.parse(String(value));if(allowed.includes(parsed.error))code=parsed.error;}catch{/* MCP error bodies are never copied to test output. */}
   return new LearnUsError(code as ConstructorParameters<typeof LearnUsError>[0]);

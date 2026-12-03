@@ -7,7 +7,18 @@ const validId = (value: string | null | undefined) => !!value && /^[1-9]\d*$/.te
 const emptyNotice = /등록된\s*(?:게시물|게시글|글|공지사항|자료)(?:이|가)?\s*없|게시물이\s*없|no\s+(?:announcements|posts|articles|records|entries)(?:\s+(?:found|available))?/i;
 export const announcementUrl = (moduleId: string, articleId: string) => `${ORIGIN}/mod/ubboard/article.php?id=${moduleId}&bwid=${articleId}`;
 
-const announcementLabel = /^(?:과목\s*공지|course\s+announcements?|announcements?)$/i;
+const announcementLabel = /^(?:과목\s*공지(?:\s*사항)?(?:\s*게시판)?|(?:course\s+)?announcements?(?:\s+board)?)$/i;
+export const isAnnouncementBoard=(label:string)=>announcementLabel.test(cleanText(label));
+function createdDate(...values:(string|undefined)[]):Pick<AnnouncementSummary,'createdAt'|'createdAtPrecision'> {
+  let day:string|undefined;
+  for(const raw of values){
+    const normalized=normalizeDate(raw);
+    if(!normalized)continue;
+    if(/\d{1,2}:\d{2}|^\d{10}(?:\d{3})?$/.test(raw!.trim()))return {createdAt:normalized,createdAtPrecision:'time'};
+    day??=normalized;
+  }
+  return day?{createdAt:day,createdAtPrecision:'day'}:{};
+}
 export interface InlineAnnouncements extends ListResult<AnnouncementSummary> {
   moduleIds:string[];widgetCount:number;emptyWidgetCount:number;parserMismatchCount:number;
 }
@@ -17,7 +28,7 @@ export function parseInlineAnnouncements(html:string,courseId:string):InlineAnno
   $('.course-article').each((_,element)=>{
     const widget=$(element),label=cleanText(widget.find('.course-article-header h5').first().text());
     const articleLinks=widget.find('a[href]').filter((_,link)=>localUrl($(link).attr('href')||'')?.pathname==='/mod/ubboard/article.php');
-    if(!announcementLabel.test(label)&&!articleLinks.length)return;
+    if(!isAnnouncementBoard(label)&&!articleLinks.length)return;
     widgetCount++;
     widget.find('.actions a[href],a[href]').each((_,link)=>{
       const url=localUrl($(link).attr('href')||'');
@@ -32,7 +43,9 @@ export function parseInlineAnnouncements(html:string,courseId:string):InlineAnno
       const title=cleanText(scope.find('.article-subject').first().text()||a.find('.article-subject').first().text()||a.text());
       if(url?.pathname!=='/mod/ubboard/article.php'||!validId(moduleId)||!validId(articleId)||!title){parserMismatchCount++;return;}
       modules.add(moduleId!);
-      const item:AnnouncementSummary={id:articleId!,moduleId:moduleId!,courseId,title,url:announcementUrl(moduleId!,articleId!),createdAt:normalizeDate(cleanText(scope.find('.article-date').first().text()))};
+      const date=scope.find('.article-date').first(),time=scope.find('time[datetime]').first();
+      const item:AnnouncementSummary={id:articleId!,moduleId:moduleId!,courseId,title,url:announcementUrl(moduleId!,articleId!),
+        ...createdDate(time.attr('datetime'),date.attr('datetime'),date.attr('data-timestamp'),date.attr('title'),date.text())};
       items.set(announcementIdentity(moduleId,articleId)!,item);
     });
     if(items.size===before&&parserMismatchCount===beforeMismatch)emptyWidgetCount++;
@@ -49,6 +62,7 @@ export function parseAnnouncements(html: string, moduleId: string, courseId?: st
   // Board tables can be wrapped in a form, so structural parsing must preserve form children.
   const $ = load(html), items = new Map<string,AnnouncementSummary>();
   $('script,style,nav,footer,iframe,button,input,select,textarea,.modal,.button_area,[hidden],[aria-hidden="true"]').remove();
+  $('br').replaceWith(' ');
   $('.menu-item,.footer-link,.breadcrumb').remove();
   let malformed = false;
   $('a[href]').each((_,element) => {
@@ -74,17 +88,29 @@ export function parseAnnouncements(html: string, moduleId: string, courseId?: st
       });
       return found;
     };
-    const time = scope.find('time').first();
+    const time=scope.find('time').first();
+    const posted='.article-date,.createdat,.created-at,.date,.post-date,.posted-at';
+    const date=scope.find(posted).first();
     const item: AnnouncementSummary = {id:id!,moduleId,courseId,title,url:announcementUrl(moduleId,id!),
       author:value('.writer,.author,[rel="author"]') || labeledCell(/^(?:작성자|글쓴이|author|writer)$/i),
-      createdAt:normalizeDate(time.attr('datetime') || value('.article-date,.createdat,.created-at,.date') || labeledCell(/^(?:작성일|등록일|날짜|date|created)$/i)),
+      ...createdDate(time.attr('datetime'),date.attr('datetime'),date.attr('data-timestamp'),date.attr('title'),
+        value(posted),labeledCell(/^(?:작성일|등록일|날짜|date|created(?: at| on)?|date (?:created|posted)|posted on)$/i)),
       updatedAt:normalizeDate(value('.updated-at,.updatedat'))};
     const key=announcementIdentity(moduleId,id)!;const previous = items.get(key);
     if (!previous) items.set(key,item);
-    else for (const key of ['author','createdAt','updatedAt'] as const) previous[key] ??= item[key];
+    else {
+      previous.author??=item.author;previous.updatedAt??=item.updatedAt;
+      if(!previous.createdAt||(previous.createdAtPrecision==='day'&&item.createdAtPrecision==='time')){
+        previous.createdAt=item.createdAt;previous.createdAtPrecision=item.createdAtPrecision;
+      }
+    }
   });
   const warnings: string[] = [];
-  if (!items.size) warnings.push(!malformed && (emptyNotice.test($.root().text()) || $('.article-list,.ubboard_list,table').length) ? 'NO_ANNOUNCEMENTS_FOUND' : 'ANNOUNCEMENT_STRUCTURE_UNRECOGNIZED');
+  const emptyBoardTable=$('table').toArray().some(element=>{
+    const rows=$(element).find('tr'),headers=rows.first().children('th').text();
+    return rows.length===1&&/제목|subject|title/i.test(headers)&&/번호|작성자|작성일|author|date/i.test(headers);
+  });
+  if (!items.size) warnings.push(!malformed && (emptyNotice.test($.root().text()) || emptyBoardTable) ? 'NO_ANNOUNCEMENTS_FOUND' : 'ANNOUNCEMENT_STRUCTURE_UNRECOGNIZED');
   else if (malformed) warnings.push('ANNOUNCEMENT_FIELDS_MISSING');
   let nextPage: number | undefined;
   $('a[href]').each((_,element)=>{
@@ -105,14 +131,18 @@ export function parseAnnouncement(html: string, moduleId: string, articleId: str
   const field = (selector:string) => {
     const el = scope.find(selector).first().clone();
     el.find('.title,.label').remove();
+    el.find('br').replaceWith(' ');
     return cleanText(el.text()) || undefined;
   };
   const title = cleanText(scope.find('.subject h3,.subject,h1,h2,[itemprop="headline"]').first().text());
   const body = scope.find('.content,.article-content,[itemprop="articleBody"]').first();
   if (!title) return {warnings:['ANNOUNCEMENT_STRUCTURE_UNRECOGNIZED']};
+  const posted='.date,.created-at,.post-date,.posted-at';
+  const date=scope.find(posted).first();
   const item: ParsedAnnouncementDetail = {id:articleId,moduleId,title,url:announcementUrl(moduleId,articleId),
-    author:field('.writer,.author,[rel="author"]'),
-    createdAt:normalizeDate(scope.find('time').first().attr('datetime') || field('.date,.created-at')),updatedAt:normalizeDate(field('.updated-at')),
+    author:field('.writer,.author,[rel="author"]')?.replace(/^[:：]\s*/, '') || undefined,
+    ...createdDate(scope.find('time').first().attr('datetime'),date.attr('datetime'),date.attr('data-timestamp'),date.attr('title'),field(posted)),
+    updatedAt:normalizeDate(field('.updated-at')),
     content:body.length ? contentText(body.html() || '') || undefined : undefined};
   const attachments: {name:string;url:string}[] = [];
   scope.find('.files a[href],.attachments a[href],a[download]').each((_,element)=>{

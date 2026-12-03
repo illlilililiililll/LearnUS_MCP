@@ -15,6 +15,7 @@ export interface AnnouncementSummary {
   title: string;
   author?: string;
   createdAt?: string;
+  createdAtPrecision?: 'day' | 'time';
   updatedAt?: string;
   url: string;
 }
@@ -32,5 +33,6 @@ export interface LearnUsNotification {
 }
 export interface ListResult<T> { items:T[]; warnings:string[] }
 export interface AnnouncementListResult extends ListResult<AnnouncementSummary> {
+  truncated?:boolean;
   diagnostics:{courseCount:number;announcementWidgetCount:number;emptyCourseCount:number;boardCount:number;boardRequestCount:number;announcementCount:number;parserMismatchCount:number};
 }

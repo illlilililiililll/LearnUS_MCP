@@ -1,5 +1,5 @@
 import { expect,it } from 'vitest';
-import { activityIdentity, announcementIdentity, assignmentIdentity, calendarEventIdentity, courseIdentity, dedupeBy, learnUsUrl, normalizeDate, notificationIdentity } from '../src/normalize.js';
+import { activityIdentity, announcementIdentity, assignmentIdentity, calendarEventIdentity, courseIdentity, dedupeBy, learnUsUrl, normalizeDate, notificationIdentity, shortCourseName } from '../src/normalize.js';
 import { contentText } from '../src/parser/content.js';
 import { parseCourse } from '../src/parser/course.js';
 import { parseNotifications } from '../src/parser/notification.js';
@@ -20,6 +20,12 @@ it('normalizes LearnUs URLs, dates and visible text safely',()=>{
   expect(learnUsUrl('https://example.com/course/view.php?id=7')).toBeUndefined();
   expect(normalizeDate('2026년 9월 2일 10:05')).toBe('2026-09-02T10:05:00+09:00');
   expect(normalizeDate('Wednesday, 30 September 2026, 11:59 PM')).toBe('2026-09-30T23:59:00+09:00');
+  expect(normalizeDate('Thu, Dec. 10th, 2026 at 11:59 p.m.')).toBe('2026-12-10T23:59:00+09:00');
+  expect(normalizeDate('2026-12-10 (Thu) 11:59 PM')).toBe('2026-12-10T23:59:00+09:00');
+  expect(normalizeDate('30 Nov 2026')).toBe('2026-11-30T00:00:00+09:00');
+  expect(normalizeDate('16 hours 3 mins')).toBeUndefined();
+  expect(shortCourseName('공학화학및실험(2) (CHE1102.01-00) (홍길동 교수) (2학기)')).toBe('공학화학및실험(2)');
+  expect(shortCourseName('OBJECT-ORIENTED PROGRAMMING (2nd Semester)')).toBe('OBJECT-ORIENTED PROGRAMMING');
   expect(normalizeDate('2026-02-31')).toBeUndefined();
   expect(contentText('<p>First <b>line</b></p><script>hidden()</script><style>.x{}</style><p>Second</p>')).toBe('First line\nSecond');
 });

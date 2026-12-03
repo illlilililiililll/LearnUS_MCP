@@ -1,0 +1,166 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const exec=promisify(execFile);
+export function platformPaths(env=process.env,platform=process.platform,home=os.homedir()) {
+  const paths=platform==='win32'?path.win32:path.posix;
+  const configRoot=platform==='win32'?env.APPDATA||paths.join(home,'AppData','Roaming'):
+    platform==='darwin'?paths.join(home,'Library','Application Support'):
+      env.XDG_CONFIG_HOME&&paths.isAbsolute(env.XDG_CONFIG_HOME)?env.XDG_CONFIG_HOME:paths.join(home,'.config');
+  const config=paths.join(configRoot,platform==='linux'?'learnus-mcp':'LearnUS-MCP');
+  const fallback=paths.join(home,'.config');
+  return {config,home,configRoot,
+    legacy:paths.join(platform==='win32'?configRoot:env.XDG_CONFIG_HOME||fallback,'LearnUS-MCP','config.json'),
+    claude:paths.join(platform==='linux'?fallback:configRoot,'Claude','claude_desktop_config.json'),
+    claudeCode:paths.join(env.CLAUDE_CONFIG_DIR||home,'.claude.json'),
+    codex:paths.join(env.CODEX_HOME||paths.join(home,'.codex'),'config.toml')};
+}
+
+export function expandHome(value:string,home=os.homedir()) {
+  return /^~(?:[/\\]|$)/.test(value)?path.join(home,value.slice(1)):value;
+}
+
+export function envFilePath(env=process.env,platform=process.platform,home=os.homedir()) {
+  const paths=platform==='win32'?path.win32:path.posix;
+  const override=env.LEARNUS_ENV_FILE;
+  return override?paths.resolve(/^~(?:[/\\]|$)/.test(override)?paths.join(home,override.slice(1)):override):
+    paths.join(platformPaths(env,platform,home).config,'.env');
+}
+
+type Entry={key:string;value?:string;start:number;end:number};
+
+export function parseEnvDocument(text:string) {
+  const entries:Entry[]=[],values=new Map<string,string>(),invalid=new Set<string>();
+  const assignment=/^[\t \uFEFF]*(?:export[\t ]+)?([A-Za-z_][A-Za-z_0-9]*)[\t ]*=[\t ]*/gm;
+  for(let match:RegExpExecArray|null;(match=assignment.exec(text));){
+    const key=match[1],start=assignment.lastIndex,quote=text[start];
+    let end=start,value:string|undefined;
+    if(quote==='"'||quote==="'"||quote==='`'){
+      end=start+1;
+      for(;end<text.length&&text[end]!==quote;end++)
+        if(quote==='"'&&text[end]==='\\')end++;
+      if(end<text.length){
+        end++;
+        const raw=text.slice(start+1,end-1);
+        value=quote==='"'?raw.replace(/\\(["\\nrtbf]|u[\da-fA-F]{4})/g,(escape,code:string)=>{
+          if(code==='\\')return '\\';
+          return JSON.parse('"'+escape+'"') as string;
+        }):raw;
+        const tail=text.slice(end).match(/^[^\r\n]*/)?.[0]??'';
+        if(!/^[\t ]*(?:#.*)?$/.test(tail))value=undefined;
+      }else end=start+(text.slice(start).match(/^[^\r\n]*/)?.[0].length??0);
+    }else{
+      const raw=text.slice(start).match(/^[^\r\n#]*/)?.[0].trimEnd()??'';
+      end=start+raw.length;
+      value=raw;
+    }
+    entries.push({key,value,start,end});
+    if(value===undefined){invalid.add(key);values.delete(key);}
+    else values.set(key,value);
+    // Quoted multiline values may themselves contain text resembling assignments.
+    assignment.lastIndex=Math.max(assignment.lastIndex,end);
+  }
+  return {entries,values,invalid};
+}
+
+export function patchEnvDocument(text:string,changes:Record<string,string>) {
+  const pending=new Set(Object.keys(changes));
+  const encode=(value:string)=>value===''||/^[\p{L}\d_~./:\\-]+$/u.test(value)?value:JSON.stringify(value);
+  for(const {key,start,end} of parseEnvDocument(text).entries.reverse()){
+    if(!Object.hasOwn(changes,key))continue;
+    const value=encode(changes[key]);
+    const gap=value&&start===end&&text[end]==='#'?' ':'';
+    text=text.slice(0,start)+value+gap+text.slice(end);
+    pending.delete(key);
+  }
+  if(pending.size){
+    const eol=text.includes('\r\n')?'\r\n':'\n';
+    if(text&&!text.endsWith('\n'))text+=eol;
+    for(const key of pending)text+=key+'='+encode(changes[key])+eol;
+  }
+  return text;
+}
+
+async function windowsPowerShell(program:string,extra:NodeJS.ProcessEnv={}) {
+  const powershell=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+  const env={...process.env,...extra};
+  delete env.LEARNUS_ID;
+  delete env.LEARNUS_PASSWORD;
+  const {stdout}=await exec(powershell,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(program,'utf16le').toString('base64')],
+    {env,windowsHide:true,timeout:15000});
+  return stdout.trim();
+}
+
+export async function windowsDocuments() {
+  const folder=await windowsPowerShell("[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); [Environment]::GetFolderPath('MyDocuments')")
+    .catch(()=>undefined);
+  return folder&&path.isAbsolute(folder)?folder:undefined;
+}
+
+async function windowsAcl(file:string,write:boolean) {
+  const program=`$ErrorActionPreference='Stop'
+$file=$env:LEARNUS_ACL_FILE
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl=[System.IO.File]::GetAccessControl($file)
+if ($env:LEARNUS_ACL_WRITE -eq '1') {
+  $acl.SetAccessRuleProtection($true,$false)
+  foreach ($rule in @($acl.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]))) { $acl.RemoveAccessRuleAll($rule) }
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
+  [System.IO.File]::SetAccessControl($file,$acl)
+  $acl=[System.IO.File]::GetAccessControl($file)
+}
+$owner=$acl.GetOwner([Security.Principal.SecurityIdentifier])
+$other=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object {
+  $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -ne $sid.Value
+})
+$open=$owner.Value -ne $sid.Value -or $other.Count -ne 0
+if ($env:LEARNUS_ACL_WRITE -eq '1' -and ($open -or !$acl.AreAccessRulesProtected)) { exit 1 }
+if ($open) {
+  'OPEN'
+} else {
+  'PRIVATE'
+}`;
+  const stdout=await windowsPowerShell(program,{LEARNUS_ACL_FILE:file,LEARNUS_ACL_WRITE:write?'1':'0'})
+    .catch(()=>{throw new Error('ENV_FILE_ACL_UNAVAILABLE');});
+  return stdout==='OPEN';
+}
+
+export async function envPermissionsOpen(file:string) {
+  const info=await stat(file);
+  return process.platform==='win32'?windowsAcl(file,false):(info.mode&0o077)!==0;
+}
+
+export async function atomicWrite(file:string,text:string,privateFile=false) {
+  const directory=path.dirname(file),temporary=path.join(directory,'.learnus-'+randomUUID()+'.tmp');
+  await mkdir(directory,{recursive:true,mode:0o700});
+  try{
+    await writeFile(temporary,'',{flag:'wx',mode:0o600});
+    if(privateFile&&process.platform==='win32')await windowsAcl(temporary,true);
+    await writeFile(temporary,text,'utf8');
+    await rename(temporary,file);
+  }finally{await unlink(temporary).catch(()=>undefined);}
+}
+
+export async function optionalRead(file:string) {
+  try{return await readFile(file,'utf8');}
+  catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+}
+
+export function documentsFolder(home=os.homedir(),linux=process.platform==='linux',xdgConfig?:string,locations='') {
+  if(linux){
+    if(xdgConfig){
+      const folder=expandHome(xdgConfig,home).replace(/^\$HOME(?=\/|$)/,()=>home);
+      if(path.isAbsolute(folder))return path.normalize(folder);
+    }
+    const value=locations.match(/^\s*XDG_DOCUMENTS_DIR\s*=\s*"([^"]+)"\s*$/m)?.[1];
+    if(value){
+      const expanded=value.replace(/^\$HOME(?=\/|$)/,()=>home);
+      if(path.isAbsolute(expanded))return path.normalize(expanded);
+    }
+  }
+  return path.join(home,'Documents');
+}

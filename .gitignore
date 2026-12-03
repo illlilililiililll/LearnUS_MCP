@@ -7,12 +7,15 @@ coverage/
 _research/
 *.har
 playwright/.auth/
+browser-profile/
+browser-profiles/
 test-results/
 playwright-report/
 *.log
 *.partial
 .cache/
 downloads/
+release-candidate/
 storageState*.json
 cookies*.json
 debug-dumps/

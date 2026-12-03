@@ -1,4 +1,5 @@
 import type { APIRequestContext, BrowserContext } from 'playwright';
+import { learnUsLocale } from '../normalize.js';
 
 export interface HttpTextResponse {status:number;ok:boolean;url:string;text:string}
 
@@ -13,7 +14,7 @@ export async function getText(context:BrowserContext,url:string):Promise<HttpTex
   catch{
     const browser=context.browser();
     if(!browser)throw new Error('REQUEST_CONTEXT_UNAVAILABLE');
-    const fallback=await browser.newContext({storageState:await context.storageState()});
+    const fallback=await browser.newContext({...learnUsLocale,storageState:await context.storageState()});
     try{return await read(fallback.request,url);}
     finally{await fallback.close();}
   }

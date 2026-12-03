@@ -1,5 +1,6 @@
 import { describe,it,expect } from 'vitest';
-import { courseSemester, currentWeek, parseCompletionReport, parseCourseContext, resolveDeadline, resolveVideo } from '../src/parser/learning.js';
+import { currentWeek, parseCompletionReport, parseCourseContext, resolveDeadline, resolveVideo } from '../src/parser/learning.js';
+import { inferredSemester, semesterLabel } from '../src/parser/semester.js';
 
 const course=(description='')=>`<h1 class="coursename">Synthetic (TST1000.01-00) 2026-2학기</h1><div class="course-content">
 <li class="section"><h3 class="sectionname">1주차 [9월 1일 - 9월 11일]</h3></li>
@@ -14,8 +15,8 @@ const attendance=`<table class="user_progress_table"><tr><th></th><th>강의 자
 
 describe('learning normalization',()=>{
   it('normalizes full and term-only dashboard semester labels',()=>{
-    expect(courseSemester('Synthetic 2026년2학기')).toBe('2026-2');
-    expect(courseSemester('Synthetic (2학기)',Date.parse('2026-09-09T00:00:00+09:00'))).toBe('2026-2');
+    expect(semesterLabel('2026년2학기')).toEqual({year:2026,term:2,source:'learnus'});
+    expect(inferredSemester('Synthetic (2학기)',Date.parse('2026-09-09T00:00:00+09:00'))).toEqual({year:2026,term:2,source:'inferred'});
   });
   it('detects progress and attendance report semantics, including rowspans',()=>{
     const p=parseCompletionReport(progress,'https://ys.learnus.org/report/ubcompletion/user_progress.php');

@@ -13,7 +13,7 @@ it('keeps Tool definitions measurable and routing-specific without repeated glob
   await server.connect(a);await client.connect(b);
   try{
     const tools=(await client.listTools()).tools,total=tools.reduce((sum,tool)=>sum+Buffer.byteLength(JSON.stringify(tool)),0);
-    expect(tools).toHaveLength(16);expect(total).toBeGreaterThan(0);
+    expect(tools).toHaveLength(21);expect(total).toBeGreaterThan(0);
     expect(tools.every(tool=>!tool.description?.includes('Source: the authenticated Yonsei LearnUs'))).toBe(true);
     expect(tools.find(tool=>tool.name==='learnus_get_overview')?.description).toContain('generic personal to-do/calendar');
     expect(tools.find(tool=>tool.name==='learnus_get_weekly_tasks')?.description).toContain('informational/completed/optional/unknown');

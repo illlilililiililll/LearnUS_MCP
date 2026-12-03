@@ -1,12 +1,22 @@
 {
   "name": "learnus-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/illlilililiililll/LearnUS_MCP.git"
+  },
+  "files": ["dist", ".env.example", "README.md", "CHANGELOG.md", "install.ps1", "install.sh", "tools/learnus-mcp-bin"],
   "scripts": {
+    "prepare": "npm run build",
     "build": "tsc",
     "test": "vitest run",
     "lint": "eslint src tests",
+    "pack:release": "node scripts/package-release.mjs",
+    "scan:secrets": "node scripts/scan-release-secrets.mjs",
+    "test:installer": "node scripts/installer-smoke.mjs",
     "start": "node dist/index.js",
     "inspector": "mcp-inspector node dist/index.js",
     "test:integration": "vitest run tests/integration.test.ts",
@@ -26,6 +36,7 @@
     "@modelcontextprotocol/sdk": "^1.30.0",
     "acorn": "^8.18.0",
     "cheerio": "^1.2.0",
+    "learnus-mcp-bin": "file:tools/learnus-mcp-bin",
     "playwright": "^1.63.0",
     "zod": "^4.5.4"
   },

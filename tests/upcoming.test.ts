@@ -54,7 +54,8 @@ it('respects exact timestamp bounds and rejects invalid ranges before network ac
   const h = harness([page([event(1,start),event(2,start+1),event(3,end),event(4,end+1)])]);
   const result = await h.client.upcoming({from:'2026-09-30T00:00:00.100+09:00',to:'2026-10-02T23:59:59+09:00'});
   expect(result.events.map(e => e.id)).toEqual([2,3]);
-  for (const input of [{from:to,to:from},{from:'invalid',to},{from,to,limit:0},{from,to,courseId:-1}]) {
+  await expect(h.client.upcoming({from:to,to:from})).rejects.toThrow('INVALID_DATE_RANGE');
+  for (const input of [{from:'invalid',to},{from,to,limit:0},{from,to,courseId:-1}]) {
     await expect(h.client.upcoming(input)).rejects.toThrow('PARSE_ERROR');
   }
   expect(h.post).toHaveBeenCalledOnce();
@@ -71,7 +72,7 @@ it.each(['invalidsesskey','requireloginerror'])('reuses session retry with a fre
 it('does not retry more than once on repeated authentication failures', async () => {
   const failure = [{error:true,exception:{errorcode:'invalidsesskey'}}];
   const h = harness([failure,failure]);
-  await expect(h.client.upcoming({from,to})).rejects.toThrow('SESSION_EXPIRED');
+  await expect(h.client.upcoming({from,to})).rejects.toThrow('AUTH_REQUIRED');
   expect(h.post).toHaveBeenCalledTimes(2);
 });
 it('rejects malformed and non-auth API errors without leaking the server message', async () => {

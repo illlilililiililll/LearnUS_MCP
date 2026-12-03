@@ -39,7 +39,7 @@ it('deduplicates, filters dated summaries and applies each section limit',async(
   spy.announcements.mockResolvedValue({items:[{id:'1',moduleId:'10',title:'Inside',createdAt:'2026-09-03',url:'https://ys.learnus.org/mod/ubboard/article.php?id=10&bwid=1'},{id:'2',moduleId:'10',title:'Outside',createdAt:'2026-08-01',url:'https://ys.learnus.org/mod/ubboard/article.php?id=10&bwid=2'}],warnings:[],diagnostics:announcementDiagnostics});
   const result=await client.getOverview({from:'2026-09-01',to:'2026-09-07',includeCourses:true,maxItemsPerSection:1});
   expect(result.courses).toHaveLength(1);expect(result.upcoming).toHaveLength(1);expect(result.assignments).toHaveLength(1);expect(result.announcements?.map(item=>item.id)).toEqual(['1']);
-  expect(spy.announcements).toHaveBeenCalledExactlyOnceWith({limit:1});
+  expect(spy.announcements).toHaveBeenCalledExactlyOnceWith({limit:1},{start:Date.parse('2026-09-01T00:00:00+09:00'),end:Date.parse('2026-09-07T23:59:59+09:00')});
 });
 it('returns requested empty sections without treating them as failures',async()=>{
   const client=harness(),spy=sources(client);spy.courses.mockResolvedValue({courses:[],warnings:[]});spy.upcoming.mockResolvedValue({events:[],warnings:[],truncated:false});spy.announcements.mockResolvedValue({items:[],warnings:[],diagnostics:{...announcementDiagnostics,announcementCount:0}});spy.notifications.mockResolvedValue({items:[],warnings:[]});

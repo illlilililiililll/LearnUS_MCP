@@ -1,58 +1,34 @@
-# Release checklist — M10
+# 0.2.0 배포 체크리스트
 
-Status: **READY_TO_PUSH_WITH_UNVERIFIED_INTEGRATION**
+`v0.1.0` 태그는 이전 릴리스를 가리킵니다. 설정 마이그레이션과 새 설치 흐름을 포함한 후보는 `0.2.0`입니다.
 
-## Validation
+## 배포 후보 확인
 
-- [x] npm ci in the working tree and a fresh temporary source copy
-- [x] Build and lint in both environments
-- [x] Working-tree tests: 129 total, 121 passed, 8 opt-in skips, 0 failed
-- [x] Fresh-copy tests pass without ignored research HAR or prior build artifacts
-- [x] Synthetic browser/SSO tests and headless Chromium smoke
-- [x] Production stdio EOF/signal tests and Inspector smoke (credential-free)
-- [x] M8 request/cache/coalescing regression checks
-- [x] M9 serialization and semantic regression checks
-- [ ] Optional real-account integration: **REAL_ACCOUNT_INTEGRATION: NOT RUN**
-- [x] CI explicitly disables live and download integration; no credential secrets required
+1. `npm ci`, `npm run lint`, `npm test`, `npm run build`, `npm run test:installer`를 실행합니다. GitHub Actions의 Windows·macOS·Linux 테스트도 확인합니다.
+2. `npm run scan:secrets`로 현재 작업 트리, Git 인덱스와 전체 로컬 커밋 이력을 점검합니다. 스캔 출력은 규칙과 파일 경로만 보여 줍니다. 배포 직전 스테이징한 파일도 확인합니다.
+3. `npm run pack:release`로 배포 후보를 만듭니다. 이미 잠금 파일대로 설치한 작업 디렉터리에서는 `npm run pack:release -- --offline`으로 로컬 의존성을 재사용할 수 있습니다.
+4. `release-candidate/pack-files.json`에서 `npm pack --dry-run` 결과와 `SHA256SUMS`를 확인합니다. 후보에는 `.env.example`, 컴파일된 애플리케이션, 두 설치 스크립트, 배포 문서와 런타임 의존성이 포함됩니다.
 
-The fresh copy contains prospective Git files only, then installs from the lockfile and builds before tests. This is local clean-install validation; GitHub-hosted CI has not been run by this task. Windows signal termination can be OS-driven; graceful EOF cleanup is verified separately.
+깨끗한 사용자 프로필에서 릴리스 없이 설치해 보려면 체크섬 파일을 번들 옆에 둔 상태로 아래 명령을 실행합니다. 설치를 끝까지 실행하면 계정 입력과 클라이언트 등록이 진행됩니다.
 
-## Public contract and performance
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\release-candidate\install.ps1 -Bundle .\release-candidate\learnus-mcp-0.2.0.tgz
+```
 
-16 Tools; no renamed/deleted Tools, input schema migration or structuredContent migration. M9 text JSON remains the transport result format. Current definitions: 19,640 bytes. Synthetic JSON results: weekly_tasks 1,205, default overview 738, overview+notifications 1,081, overview+learning 1,205, learning_overview 1,069, notifications 613, announcements 210 bytes. These are serialized bytes, not LLM token counts.
+```sh
+sh release-candidate/install.sh --bundle release-candidate/learnus-mcp-0.2.0.tgz
+```
 
-Cold/warm data requests: overview 5/0; weekly_tasks 7/0. Concurrent request/coalesced/peak: course 1/2/1; overview 5/12/2; weekly_tasks 7/12/2. Synthetic dates are fixed to the fixture semester so reruns do not silently change the workload. The benchmark checks network/coalescing/peak against its saved baseline, without exact byte assertions in unit tests.
+실계정 로그인·제출·재생 확인은 Claude MCP에서 수행합니다. 출석 반영 여부는 LearnUs 출석 리포트에서 확인합니다.
 
-Weekly's extra requests are a separately cached course learning context GET and completion report GET. The latter supplies attendance/progress evidence. The former can potentially be shared later; M10 preserves cache boundaries and does not claim both are irreducible network costs.
+## 사용자 승인 후 배포
 
-## Security and repository
+1. `git ls-remote --tags origin refs/tags/v0.2.0`으로 원격 태그를 확인합니다. 사용할 수 있으면 검증을 마친 커밋을 기준으로 `git tag -a v0.2.0 -m "LearnUs MCP 0.2.0"`과 `git push origin v0.2.0`을 실행합니다.
+2. 태그가 만든 **Build release artifacts** 워크플로에서 `learnus-mcp-release`를 내려받습니다. 이 워크플로는 GitHub Release 생성이나 npm 배포 권한을 사용하지 않습니다.
+3. GitHub Release를 승인받았다면 확인한 산출물로 다음 명령을 실행합니다.
 
-- [x] Credential/session-value and private-artifact review of prospective public files
-- [x] No tracked HAR, authenticated HTML, cookie/storage state, download or private cache artifacts
-- [x] Synthetic fixtures reviewed; local recorded research remains ignored
-- [x] No personal absolute developer paths in public source/docs/config
-- [x] Runtime stdout is MCP-only; research diagnostics now emit counts instead of DOM attributes
-- [x] Redirect, streamed size, partial-file cleanup and local setup failure cleanup tests
-- [x] Runtime dependency audit: 0 reported vulnerabilities (npm audit --omit=dev)
-- [x] History reviewed: the sole existing commit contains LICENSE; no sensitive-history artifact found
-- [x] README and environment example match current Tools/configuration
-- [x] Architecture, security and known limitations documented
-- [x] .github/workflows/ci.yml provides non-live install/build/lint/test/browser/Inspector/benchmark checks
-- [x] package-lock.json retained; no dependency/version bump
-- [x] git diff --check and prospective-file whitespace/conflict/large-file review
-- [x] Working tree, current branch and remote reviewed; no commit/push/tag/release performed
-- [x] LICENSE present: MIT; supplied repository license retained
+   ```sh
+   gh release create v0.2.0 release-candidate/learnus-mcp-0.2.0.tgz release-candidate/install.ps1 release-candidate/install.sh release-candidate/SHA256SUMS --verify-tag --title "LearnUs MCP 0.2.0"
+   ```
 
-At review, only LICENSE was tracked; application files were untracked initial-release candidates. Therefore an empty git diff alone is insufficient: the untracked candidate files were reviewed separately. No history rewriting is required by the observed history. Secret pattern scans are not a mathematical guarantee; review the actual staged files before publishing.
-
-## Stabilization changes
-
-Ordinary HTTP 403/404 errors no longer masquerade as session expiry. Successful login-page responses and explicit session-expiry signals still use the existing one-retry path. Course fallback discovery is restricted to course content and excludes navigation. Shutdown cleanup is bounded. Binary responses close even if local directory creation fails. Failed cache/auth/request flights remain retryable and release their permits.
-
-Completion, submission status, informational notifications/resources, unknown attendance targets, canonical-only calendar joins and deadline-conflict warnings remain intact. New release integration accepts missing optional entities; older milestone-specific tests may still require a nonempty entity.
-
-## Remaining manual checks
-
-Real-account integration, actual Host answer quality/routing and GitHub-hosted CI execution are unverified here. CAPTCHA/MFA is not bypassed; theme changes and unsupported file adapters may need future evidence. Timetable storage exists without a live endpoint adapter. These limitations do not add a live-integration push blocker.
-
-Before publishing, review `git status` and staged changes. Keep version 0.1.0. Suggested commit: `chore: stabilize LearnUs MCP for initial release`.
+4. npm 배포도 승인받았다면 패키지 이름의 사용 가능 여부를 확인하고 `npm publish release-candidate/learnus-mcp-0.2.0.tgz`를 실행합니다.
