@@ -27,7 +27,7 @@ it('uses the shared one-retry read-only request for assignment details', async (
   const expired = response('<input name="password">');
   const valid = response('<script>M.cfg={sesskey:"synthetic"}</script><a href="/login/logout.php">Logout</a>'+fixture('en'));
   const get = vi.fn().mockResolvedValueOnce(expired).mockResolvedValueOnce(valid);
-  vi.spyOn(auth.session,'getContext').mockResolvedValue({request:{get}} as never);
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:{get}} as never);
   const result = await new LearnUsClient(auth).getAssignment(11);
   expect(result.cmid).toBe(11);
   expect(result.submissionStatus).toBe('Submitted for grading');

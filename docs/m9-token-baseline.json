@@ -6,8 +6,28 @@
       "reason": "One dashboard request and one course page request to verify the course semester."
     },
     "learnus_get_overview:course-scoped": {
-      "networkRequests": 7,
-      "reason": "One extra announcement detail request resolves a date-only timestamp within the selected course."
+      "networkRequests": 6,
+      "coalescedRequests": 2,
+      "peakConcurrentRequests": 3,
+      "reason": "Activities and attendance overlap while sharing the course page."
+    },
+    "learnus_get_overview:with-learning": {
+      "networkRequests": 6,
+      "coalescedRequests": 3,
+      "peakConcurrentRequests": 3,
+      "reason": "Activity, announcement and attendance stages overlap and share the course page."
+    },
+    "learnus_get_weekly_tasks:default": {
+      "networkRequests": 6,
+      "coalescedRequests": 3,
+      "peakConcurrentRequests": 3,
+      "reason": "Weekly restores assignment details and announcement boards to establish the same output as the baseline."
+    },
+    "learnus_get_weekly_tasks:concurrent-3": {
+      "networkRequests": 6,
+      "coalescedRequests": 13,
+      "peakConcurrentRequests": 3,
+      "reason": "Weekly restores assignment details and announcement boards to establish the same output as the baseline."
     }
   },
   "definitions": {

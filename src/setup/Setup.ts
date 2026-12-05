@@ -29,7 +29,8 @@ export class Setup {
   }
 
   private async syncSession(force=false) {
-    const profile=createHash('sha256').update(JSON.stringify([this.settings.account().pair,this.settings.get('browserExecutablePath')])).digest('hex');
+    const profile=createHash('sha256').update(JSON.stringify([this.settings.account().pair,this.settings.get('browserExecutablePath'),
+      this.settings.get('loginMode')])).digest('hex');
     if(force||this.profile!==undefined&&this.profile!==profile){
       this.clearing??=this.session.clearSession().finally(()=>{this.clearing=undefined;});
     }
@@ -56,9 +57,9 @@ export class Setup {
 
   async configure(input:z.infer<typeof configurationInput>) {
     return this.exclusive(async()=>{
-      const browser=this.settings.get('browserExecutablePath');
+      const browser=this.settings.get('browserExecutablePath'),loginMode=this.settings.get('loginMode');
       const saved=await this.settings.update(input);
-      await this.syncSession(browser!==this.settings.get('browserExecutablePath'));
+      await this.syncSession(browser!==this.settings.get('browserExecutablePath')||loginMode!==this.settings.get('loginMode'));
       const status=await this.status();
       return {saved,...status,...(status.setupRequired?await this.prompt():{})};
     });

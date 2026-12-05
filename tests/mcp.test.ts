@@ -118,7 +118,7 @@ it('exposes read-only tools over MCP and contains provider failures', async () =
     expect(aggregate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({courseId:7,includeAssignments:false,maxItemsPerSection:10}));
     aggregate.mockClear();
     expect((await client.callTool({name:'learnus_get_weekly_tasks',arguments:{courseId:'7'}})).isError).not.toBe(true);
-    expect(aggregate).toHaveBeenCalledExactlyOnceWith({courseId:7,includeLearning:true},true);
+    expect(aggregate).toHaveBeenCalledExactlyOnceWith({courseId:7,includeLearning:true},true,false);
     expect((await client.callTool({name:'learnus_get_weekly_tasks',arguments:{courseId:'7&delete=1'}})).isError).toBe(true);
     expect(aggregate).toHaveBeenCalledTimes(1);
   } finally { await client.close(); await server.close(); await auth.close(); }

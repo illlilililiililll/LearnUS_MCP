@@ -2,13 +2,13 @@
 
 MCP Tools → LearnUsClient orchestration → authenticated request wrapper → limiter/cache/coalescing → Moodle AJAX, Coursemos and HTML adapters.
 
-Credentials enter through CredentialProvider. PlaywrightAuthManager runs the real SSO page, shares one authentication flight and retains BrowserContext/session state in memory. Identified session expiry triggers one reauthentication and one original-request retry.
+Credentials enter through CredentialProvider. The auth manager shares one authentication flight and keeps session cookies in memory. Auto mode tries HTTP SSO and uses Chromium after one failed HTTP attempt, except when the server confirms credential rejection or an interactive challenge. Both modes use fetch for data reads and downloads. Assignment and playback pages launch Chromium as needed with the in-memory cookies. Identified session expiry triggers one reauthentication and one original-request retry.
 
 Parsers normalize text, URLs and dates. Identities are course IDs, activity cmids, event IDs and module/article pairs. Notification fallback identity is a deterministic composite. Titles are not video/report/calendar join keys. Unknown fields remain optional or produce stable warnings.
 
 Overview composes client methods with bounded parallel work. Weekly tasks delegates with learning enabled. Both preserve informational/completed/unknown distinctions. Public MCP text JSON excludes internal diagnostics and evidence arrays, retained internally for decisions/tests.
 
-Cache values are normalized objects, scoped to session generation. No database or remote transport exists. TimetableCache stores normalized semester data; a live endpoint adapter is not connected.
+In-memory cache values are normalized objects scoped to session generation. Bounded disk snapshots use separate account and term scopes. No database or remote transport exists. TimetableCache stores normalized semester data; a live endpoint adapter is not connected.
 
 ## Weekly cold request fan-out
 

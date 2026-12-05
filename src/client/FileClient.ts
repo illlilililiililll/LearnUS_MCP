@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { request } from 'node:https';
+import { Readable } from 'node:stream';
 import type { IncomingHttpHeaders } from 'node:http';
 import { mkdir, open, unlink, realpath, lstat, link } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { TextDecoder } from 'node:util';
-import type { BrowserContext } from 'playwright';
+import { type FetchSession, redirectStatuses } from '../auth/FetchSession.js';
 import { load } from 'cheerio';
 import { ORIGIN, cleanText } from '../parser/dashboard.js';
 import { contentUrl } from '../parser/content.js';
-import { LearnUsError } from '../errors.js';
+import { httpFailure, LearnUsError } from '../errors.js';
 import type { AttachmentRef } from '../models/Attachment.js';
 import type { CourseContextIndex } from '../models/Learning.js';
 import { learnUsUrl } from '../normalize.js';
@@ -93,35 +93,38 @@ export class FileClient {
   }
   courseId(fileId:string):string {return this.entry(fileId).ref.courseId;}
   requestUrl(fileId:string):string {return this.entry(fileId).url;}
-  async download(fileId:string,context:BrowserContext,course:CourseContextIndex) {
+  async download(fileId:string,context:FetchSession,course:CourseContextIndex) {
     const entry=this.entry(fileId);
     const max=Number(process.env.LEARNUS_MAX_DOWNLOAD_BYTES||50*1024*1024);
     if(!Number.isSafeInteger(max)||max<=0)throw new LearnUsError('PARSE_ERROR');
     let url=entry.url;
+    const abort=new AbortController(),idle=setTimeout(()=>abort.abort(),30000).unref();
+    try{
     for(let redirects=0;redirects<=5;redirects++){
       const allowed=sourceFileUrl(url,entry.ref.sourceType);if(!allowed)throw new LearnUsError('ENDPOINT_UNAVAILABLE');
       // Validate every hop BEFORE fetching cookies. No authenticated external-host request exists.
-      const cookies=await context.cookies(url);
-      const response=await new Promise<import('node:http').IncomingMessage>((resolve,reject)=>{
-        const req=request(allowed,{method:'GET',headers:{Cookie:cookies.map(c=>`${c.name}=${c.value}`).join('; '),Referer:ORIGIN+'/', 'Accept-Encoding':'identity'}},resolve);
-        req.on('error',()=>reject(new LearnUsError('NETWORK_ERROR')));req.setTimeout(30000,()=>req.destroy(new LearnUsError('NETWORK_ERROR')));req.end();
-      });
-      const status=response.statusCode||0;
-      if([301,302,303,307,308].includes(status)){
-        const location=response.headers.location;
-        response.destroy();
+      idle.refresh();
+      const reply=await context.send(allowed.href,{headers:{Referer:ORIGIN+'/', 'Accept-Encoding':'identity'},signal:abort.signal});
+      const status=reply.status;
+      if(redirectStatuses.has(status)){
+        const location=reply.headers.get('location');
+        await reply.body?.cancel();
         const next=location&&URL.canParse(location,url)?new URL(location,url):undefined;
         if(next&&isLoginUrl(next.href))throw new LearnUsError('SESSION_EXPIRED');
         if(!next)assertActiveSession(status,url);
         if(!next||!sourceFileUrl(next.href,entry.ref.sourceType))throw new LearnUsError('ENDPOINT_UNAVAILABLE');
         url=next.href;continue;
       }
+      const response=reply.body?Readable.fromWeb(reply.body as Parameters<typeof Readable.fromWeb>[0]):Readable.from([]);
+      const headers=Object.fromEntries(reply.headers);
       if(status===401){response.destroy();throw new LearnUsError('SESSION_EXPIRED');}
-      if(/\bhtml\b/i.test(String(response.headers['content-type']||''))){
+      if(status===429||status>=500){response.destroy();throw httpFailure('ENDPOINT_UNAVAILABLE',status,reply.headers.get('retry-after')??undefined);}
+      if(/\bhtml\b/i.test(headers['content-type']??'')){
         try{
           const chunks:Buffer[]=[];
           let bytes=0;
           for await(const chunk of response){
+            idle.refresh();
             const part=Buffer.from(chunk).subarray(0,32768-bytes);
             chunks.push(part);
             bytes+=part.length;
@@ -133,7 +136,7 @@ export class FileClient {
       }
       if(status!==200){response.destroy();throw new LearnUsError('ENDPOINT_UNAVAILABLE');}
       let metadata:ReturnType<typeof downloadHeaders>;
-      try{metadata=downloadHeaders(entry.ref.sourceType,response.headers,max);}catch(error){response.destroy();throw error;}
+      try{metadata=downloadHeaders(entry.ref.sourceType,headers,max);}catch(error){response.destroy();throw error;}
       const {mime,disposition}=metadata;
       try {
       const root=path.resolve(this.settings?.get('downloadRoot')??(process.env.LEARNUS_DOWNLOAD_ROOT||path.join(os.homedir(),'Documents','LearnUS')));
@@ -149,7 +152,7 @@ export class FileClient {
       const temporary=path.join(directory,`.${randomUUID()}.partial`);let final:string|undefined;
       try {
         const file=await open(temporary,'wx');let size=0;
-        try {for await(const chunk of response){size+=chunk.length;if(size>max)throw new LearnUsError('DOWNLOAD_TOO_LARGE');await file.writeFile(chunk);}await file.sync();}finally{await file.close();response.destroy();}
+        try {for await(const chunk of response){idle.refresh();size+=chunk.length;if(size>max)throw new LearnUsError('DOWNLOAD_TOO_LARGE');await file.writeFile(chunk);}await file.sync();}finally{await file.close();response.destroy();}
         final=await publishDownloaded(temporary,directory,name);
         if(!below(root,final))throw new LearnUsError('PARSE_ERROR');
         return {fileId,path:final,sizeBytes:size,mimeType:mime,contentDisposition:metadata.contentDisposition,contentLengthHeader:metadata.contentLengthHeader};
@@ -157,6 +160,7 @@ export class FileClient {
       } finally { response.destroy(); }
     }
     throw new LearnUsError('ENDPOINT_UNAVAILABLE');
+    }finally{clearTimeout(idle);}
   }
 }
 export class AssignmentAttachmentAdapter {

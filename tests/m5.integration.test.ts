@@ -28,7 +28,7 @@ it.skipIf(!enabled)('M5: reads announcements and notifications in one session wi
     const [a,b] = InMemoryTransport.createLinkedPair();
     await server.connect(a);await mcp.connect(b);
     checkpoint='authenticate';await auth.ensureAuthenticated();
-    const context = await auth.session.getContext(), generation = auth.session.generation;
+    const context = await auth.session.getDataContext(), generation = auth.session.generation;
     const realGet = context.request.get.bind(context.request), realPost = context.request.post.bind(context.request);
     let notificationPosts = 0;
     const getSpy = vi.spyOn(context.request,'get').mockImplementation(async (...args)=>{
@@ -65,7 +65,7 @@ it.skipIf(!enabled)('M5: reads announcements and notifications in one session wi
       check(Array.isArray(notifications.items) && notifications.items.length<=3,'notification_limit');
       check(!notifications.warnings.includes('NOTIFICATION_STRUCTURE_UNRECOGNIZED'),'notification_fragment_recognized');
       check(notificationPosts===1,'one_notification_read');
-      check(auth.session.generation===generation && await auth.session.getContext()===context,'same_authenticated_session');
+      check(auth.session.generation===generation && await auth.session.getDataContext()===context,'same_authenticated_session');
     } finally {getSpy.mockRestore();postSpy.mockRestore();}
   } catch(error) {
     throw new Error(`${integrationFailure('M5',checkpoint,error,diagnostics)} ${JSON.stringify(auth.loginDiagnostics)}`);

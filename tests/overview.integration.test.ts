@@ -15,7 +15,7 @@ it.skipIf(!enabled)('M6: aggregates normalized read-only sections in one authent
   let checkpoint='setup',diagnostics={courseCount:0,upcomingCount:0,assignmentCount:0,announcementCount:0,warningCount:0};
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(a);await mcp.connect(b);
-    checkpoint='authenticate';await auth.ensureAuthenticated();const context=await auth.session.getContext(),generation=auth.session.generation;
+    checkpoint='authenticate';await auth.ensureAuthenticated();const context=await auth.session.getDataContext(),generation=auth.session.generation;
     const get=context.request.get.bind(context.request),post=context.request.post.bind(context.request);
     const getSpy=vi.spyOn(context.request,'get').mockImplementation(async(...args)=>{
       const url=new URL(args[0]);check(url.origin==='https://ys.learnus.org'&&['/','/course/view.php','/mod/assign/view.php','/mod/ubboard/view.php'].includes(url.pathname),'read_only_get');
@@ -35,7 +35,7 @@ it.skipIf(!enabled)('M6: aggregates normalized read-only sections in one authent
       check(!overview.courses&&!overview.notifications,'default_optional_sections');
       check([overview.upcoming,overview.assignments,overview.announcements].every(items=>items!.length<=2),'section_limits');
       check(overview.assignments.every(item=>!('description' in item)&&!('extraFields' in item)&&!('attachments' in item)),'summary_only');
-      check(auth.session.generation===generation&&await auth.session.getContext()===context,'same_authenticated_session');
+      check(auth.session.generation===generation&&await auth.session.getDataContext()===context,'same_authenticated_session');
     }finally{getSpy.mockRestore();postSpy.mockRestore();}
   }catch(error){throw new Error(`${integrationFailure('M6',checkpoint,error,diagnostics)} ${JSON.stringify(auth.loginDiagnostics)}`);}
   finally{await mcp.close().catch(()=>undefined);await server.close().catch(()=>undefined);await auth.close();}

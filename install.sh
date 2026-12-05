@@ -2,7 +2,7 @@
 set -eu
 
 minimum=22.19.0
-version=0.2.0
+version=0.2.1
 yes=false
 dry=false
 bundle=

@@ -115,6 +115,8 @@ C:\Users\me\Desktop\report.docx 를 글쓰기 기말과제에 제출해 줘
 |---|---|---|
 | `LEARNUS_ID`, `LEARNUS_PASSWORD` | — | 연세 포털 계정 (필수) |
 | `LEARNUS_AUTO_RELOGIN` | `true` | 세션 만료 시 자동 재로그인 |
+| `LEARNUS_LOGIN_MODE` | `auto` | `auto`와 `http`는 HTTP 우선. 확정된 계정 오류·추가 인증 요구를 제외한 실패는 Chromium으로 한 번 재시도. 두 번 연속 전환되면 해당 프로세스에서 Chromium 유지. `browser`는 처음부터 Chromium 사용 |
+| `LEARNUS_CACHE_ENABLED` | 활성 | `0`이면 디스크 캐시와 일반 메모리 TTL 캐시 비활성화 |
 | `LEARNUS_DOWNLOAD_ROOT` | `문서/LearnUS` | 다운로드 폴더 |
 | `LEARNUS_FOLDER_STRUCTURE` | `semester/course` | 폴더 구조 (`semester/course` 또는 `course`) |
 | `LEARNUS_LOOKUP_DAYS` | `14` | 주간 조회 기간 (1–90일) |
@@ -122,6 +124,8 @@ C:\Users\me\Desktop\report.docx 를 글쓰기 기말과제에 제출해 줘
 | `LEARNUS_PLAYBACK_SPEED` | `1` | 기본 배속 (`1` / `2`) |
 
 전체 항목은 [.env.example](.env.example)을 참고하세요.
+
+`learnus-mcp bench-login --runs 3`은 두 로그인 방식별 로그인·재로그인, 첫 강좌 조회, 캐시가 채워진 강좌·주간 조회의 시간과 실패한 회차를 표시합니다. 로그인 진단 도구는 최근 로그인 방식과 시간, HTTP 실패 단계 및 Chromium 모드 고정 여부를 반환합니다. [성능 측정 안내](docs/performance.md)
 
 ## 문제 해결
 

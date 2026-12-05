@@ -1,10 +1,14 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { DiskCache } from './DiskCache.js';
 import { PlaywrightAuthManager } from '../auth/PlaywrightAuthManager.js';
 import { assertActiveSession, authenticatedHtml } from '../parser/session.js';
 import { ORIGIN, parseDashboard } from '../parser/dashboard.js';
 import { activityState,parseCourse } from '../parser/course.js';
 import { parseAssignment } from '../parser/assignment.js';
+import { parseAssignmentIndex, sameAssignmentIndexRow, type AssignmentIndex } from '../parser/assignmentIndex.js';
+import type { Assignment } from '../models/Assignment.js';
 import { parseQuizView, type QuizView } from '../parser/quiz.js';
-import { LearnUsError, rethrowAuthError, safeCode, SubmissionError } from '../errors.js';
+import { httpFailure, LearnUsError, rethrowAuthError, safeCode, SubmissionError } from '../errors.js';
 import { MoodleAjaxClient, record } from './MoodleAjaxClient.js';
 import { upcomingInput, calendarBoundary, type UpcomingInput, type UpcomingResult } from '../models/CalendarEvent.js';
 import { CoursemosClient } from './CoursemosClient.js';
@@ -28,7 +32,7 @@ import { AssignmentSubmission, type SubmissionInput } from './AssignmentSubmissi
 import { VideoPlayback } from './VideoPlayback.js';
 import type { PlaybackMode } from '../auth/SessionManager.js';
 import { defaultSettings, type SetupSettings } from '../setup/Settings.js';
-type ClientOptions={maxConcurrentRequests?:number;cacheEnabled?:boolean;now?:()=>number;settings?:SetupSettings};
+type ClientOptions={maxConcurrentRequests?:number;cacheEnabled?:boolean;now?:()=>number;settings?:SetupSettings;persistent?:{root:string;account:()=>string|undefined}};
 type BoardScan={moduleId:string;pages:number;articles:number;attachments:number;status:'parsed'|'empty'|'unrecognized'|'unavailable'|'partial'};
 function optionalData(error:unknown):undefined {rethrowAuthError(error);return undefined;}
 async function settledData<T>(requests:Promise<T>[]):Promise<PromiseSettledResult<T>[]> {
@@ -61,8 +65,14 @@ export class LearnUsClient {
   private readonly coursemos = new CoursemosClient();
   private readonly submissions:AssignmentSubmission;
   private readonly playback:VideoPlayback;
+  private readonly disk?:DiskCache;
+  private readonly account:()=>string|undefined;
+  private readonly fresh=new AsyncLocalStorage<'force'|'revalidate'|undefined>();
+  private mutation=0;
   constructor(readonly auth: PlaywrightAuthManager,options:ClientOptions={}) {
     this.settings=options.settings;
+    this.account=options.persistent?.account??(()=>undefined);
+    if(options.persistent&&options.cacheEnabled!==false&&process.env.LEARNUS_CACHE_ENABLED!=='0')this.disk=new DiskCache(options.persistent.root,options.now);
     this.files=new FileClient(this.settings);
     this.assignmentFiles=new AssignmentAttachmentAdapter(this.files);
     this.requests=new DataRequestCoordinator(options.maxConcurrentRequests);
@@ -70,10 +80,32 @@ export class LearnUsClient {
       const seconds=this.settings?.get('cacheTtlSeconds');
       return seconds==null?undefined:seconds*1000;
     };
-    this.cache=new MemoryCache({generation:()=>this.auth.session.generation,ttl,now:options.now});
-    this.generalCache=new MemoryCache({metrics:this.requests,generation:()=>this.auth.session.generation,enabled:options.cacheEnabled??process.env.LEARNUS_CACHE_ENABLED!=='0',now:options.now,ttl});
+    const scope={generation:()=>this.auth.session.generation,scope:this.account,refresh:()=>!!this.fresh.getStore(),ttl,now:options.now};
+    this.cache=new MemoryCache(scope);
+    this.generalCache=new MemoryCache({...scope,metrics:this.requests,enabled:options.cacheEnabled??process.env.LEARNUS_CACHE_ENABLED!=='0'});
     this.submissions=new AssignmentSubmission(auth);
-    this.playback=new VideoPlayback(auth.session,courseId=>this.cache.invalidate('report:'+courseId));
+    this.playback=new VideoPlayback(auth.session,courseId=>{void this.invalidate(courseId);});
+  }
+  async warmCache(checkCourses=false){
+    const account=this.account();
+    if(!account||!this.disk||this.settings?.get('cacheTtlSeconds')===0)return;
+    await this.disk.cleanup(account);
+    if(checkCourses){
+      const roster=await this.loadCourses(false,true).catch(()=>undefined);
+      if(roster?.courses.length&&roster.warnings.length===0&&this.account()===account)
+        await this.disk.cleanup(account,new Set(roster.courses.map(course=>course.id)));
+    }
+  }
+  private async invalidate(courseId?:string,cmid?:number){
+    this.mutation++;
+    this.cache.clear();
+    this.generalCache.clear();
+    const account=this.account();
+    if(account&&this.disk){
+      await this.disk.invalidate(account,'weekly');
+      if(courseId)await this.disk.invalidate(account,'report:'+courseId);
+      if(cmid)await this.disk.invalidate(account,'assignment-summary:'+cmid);
+    }
   }
   performanceMetrics():LearnUsPerformanceMetrics{return this.requests.snapshot();}
   resetPerformanceMetrics():void{this.requests.reset();}
@@ -82,7 +114,7 @@ export class LearnUsClient {
   async courseContext(courseId:string,refresh=false,listed?:Course):Promise<CourseContextIndex> {
     this.checkId(courseId);
     await this.auth.ensureAuthenticated();
-    const cached=await this.cache.get(`context:${courseId}`,Infinity,refresh,async()=>{
+    const cached=await this.cache.get(`context:${courseId}`,120000,refresh,async()=>{
       let override:CourseOverride={};
       if(process.env.LEARNUS_COURSE_CONTEXT_OVERRIDES){
         try{const raw=JSON.parse(process.env.LEARNUS_COURSE_CONTEXT_OVERRIDES);const tags=raw[courseId]?.audienceTags;if(tags!==undefined){if(!Array.isArray(tags)||!tags.every(t=>typeof t==='string'))throw Error();override={audienceTags:tags};}}
@@ -127,11 +159,11 @@ export class LearnUsClient {
     return finishCourseContext(cached.snapshot,currentSemester(cached.semester,now),now);
   }
   private async semesterDashboard(refresh=false) {
-    return this.cache.get('semester-dashboard',Infinity,refresh,()=>this.listCourses(false,refresh));
+    return this.cache.get('semester-dashboard',30000,refresh,()=>this.listCourses(false,refresh));
   }
   private async semesterCalendarEvents(courseId:string,now:number,refresh:boolean) {
     const today=seoulTimestamp(now),year=Number(today.slice(0,4)),academicYear=year-(Number(today.slice(5,7))<3?1:0);
-    const result=await this.cache.get('semester-deadlines:'+academicYear,3600000,refresh,
+    const result=await this.cache.get('semester-deadlines:'+academicYear,120000,refresh,
       ()=>this.upcoming({from:`${academicYear}-03-01`,to:new Date(Date.UTC(academicYear+1,2,0)).toISOString().slice(0,10),limit:500}))
       .catch(optionalData);
     return !result||result.truncated?[]:result.events.filter(event=>String(event.courseId)===courseId);
@@ -167,7 +199,7 @@ export class LearnUsClient {
       const pages=await Promise.all(boards.slice(offset,offset+3).map(async moduleId=>{
         const url=`${ORIGIN}/mod/ubboard/view.php?id=${moduleId}`;
         const page=await this.dataRequest('announcement','GET',url,undefined,
-          async()=>this.coursemos.getBoard(await this.auth.session.getContext(),moduleId),true,true).catch(optionalData);
+          async()=>this.coursemos.getBoard(await this.auth.session.getDataContext(),moduleId),true,true).catch(optionalData);
         return page?parseAnnouncements(page,moduleId,courseId).items.flatMap(item=>item.createdAt?[item.createdAt]:[]):[];
       }));
       dates.push(...pages.flat());
@@ -175,14 +207,19 @@ export class LearnUsClient {
     return dates;
   }
   async listVideos(input:{courseId:string;refresh?:boolean}) {
+    return this.fresh.run(input.refresh?'force':this.fresh.getStore(),async()=>{
     const context=await this.courseContext(input.courseId,input.refresh);
     return {items:context.videos,currentWeek:currentWeek(context.weeks),semester:context.semester,warnings:context.warnings};
+    });
   }
   private completionReport(courseId:string,refresh=false) {
     return this.cache.get(`report:${courseId}`,45000,refresh,async()=>{
       const read=async(url?:string)=>this.dataRequest('completion','GET',url??`${ORIGIN}/report/ubcompletion/progress.php?id=${courseId}`,
-        undefined,async()=>this.coursemos.getCompletionHtml(await this.auth.session.getContext(),courseId,url));
-      const response=await read();
+        undefined,async()=>this.coursemos.getCompletionHtml(await this.auth.session.getDataContext(),courseId,url));
+      const response=await read().catch(error=>{
+        if(error instanceof LearnUsError&&error.httpStatus!==undefined&&error.httpStatus>=500&&error.httpStatus<=599)return read();
+        throw error;
+      });
       const initial=parseCompletionReport(response.html,response.url);
       if(initial.mode!=='unknown'&&initial.entries.length)return initial;
       const linked=this.coursemos.completionReportLinks(response.html,response.url,courseId);
@@ -199,6 +236,7 @@ export class LearnUsClient {
     });
   }
   async getVideoAttendance(input:{courseId:string;videoId?:string;refresh?:boolean},events:import('../models/CalendarEvent.js').CalendarEvent[]=[]) {
+    return this.fresh.run(input.refresh?'force':this.fresh.getStore(),async()=>{
     this.checkId(input.courseId);if(input.videoId)this.checkId(input.videoId);
     const context=await this.courseContext(input.courseId,input.refresh);
     const report=await this.completionReport(input.courseId,input.refresh);
@@ -208,10 +246,15 @@ export class LearnUsClient {
     return {mode:report.mode,items:input.videoId?videos.filter(v=>v.videoId===input.videoId):videos,currentWeek:currentWeek(context.weeks,now),
       ...(courseName?{courseName}:{}),semester:context.semester,warnings:[...context.warnings,...report.warnings],
       ...(input.videoId?{playback:await this.playback.status(input.courseId,input.videoId)}:{})};
+    });
   }
   async watchVideo(input:{courseId:string;videoId:string;speed?:1|2;mode?:PlaybackMode;action?:'start'|'stop'}) {
     this.checkId(input.courseId);this.checkId(input.videoId);
-    if(input.action==='stop')return this.playback.stop(input.courseId,input.videoId);
+    if(input.action==='stop'){
+      const stopped=await this.playback.stop(input.courseId,input.videoId);
+      await this.invalidate(input.courseId);
+      return stopped;
+    }
     const context=await this.courseContext(input.courseId);
     const video=context.videos.find(item=>item.videoId===input.videoId);
     if(!video)throw new LearnUsError('NOT_FOUND');
@@ -221,6 +264,7 @@ export class LearnUsClient {
     const mode=this.settings?.playbackMode(requestedMode)??requestedMode;
     const visibleFallback=this.settings?.playbackMode('visible')!=='headless';
     const result=await this.auth.withSessionRetry(()=>this.playback.open(input.courseId,input.videoId,speed,mode,visibleFallback));
+    await this.invalidate(input.courseId);
     return mode===requestedMode?result:{...result,requestedMode,modeAdjustedReason:'no_display'};
   }
   prepareAssignmentSubmission(input:SubmissionInput) {
@@ -230,25 +274,26 @@ export class LearnUsClient {
   async submitAssignment(submissionId:string,acceptedStatement?:string) {
     try{
       const result=await this.submissions.send(submissionId,acceptedStatement);
-      this.generalCache.invalidate('assignment:'+result.cmid);
+      await this.invalidate(undefined,result.cmid);
       return result;
     }catch(error){
-      if(error instanceof SubmissionError&&error.cmid)this.generalCache.invalidate('assignment:'+error.cmid);
+      if(error instanceof SubmissionError&&error.cmid)await this.invalidate(undefined,error.cmid);
       throw error;
     }
   }
   async cancelAssignmentSubmission(cmid:number) {
     if(!Number.isSafeInteger(cmid)||cmid<=0)throw new LearnUsError('PARSE_ERROR');
     try{return await this.submissions.cancel(cmid);}
-    finally{this.generalCache.invalidate('assignment:'+cmid);}
+    finally{await this.invalidate(undefined,cmid);}
   }
   async replaceAssignmentFile(input:{cmid:number;currentFileName:string;filePath:string;acceptedStatement?:string}) {
     if(!Number.isSafeInteger(input.cmid)||input.cmid<=0||!input.currentFileName||/[\\/\x00-\x1f]/.test(input.currentFileName))
       throw new LearnUsError('PARSE_ERROR');
     try{return await this.submissions.replaceFile(input);}
-    finally{this.generalCache.invalidate('assignment:'+input.cmid);}
+    finally{await this.invalidate(undefined,input.cmid);}
   }
   async learningOverview(input:{courseId?:string;week?:'current'|'all'|number;status?:'not_started'|'in_progress'|'completed'|'overdue'|'all';refresh?:boolean}={}) {
+    return this.fresh.run(input.refresh?'force':this.fresh.getStore(),async()=>{
     if(input.courseId)this.checkId(input.courseId);
     if(typeof input.week==='number'&&(!Number.isSafeInteger(input.week)||input.week<1))throw new LearnUsError('PARSE_ERROR');
     const ids=input.courseId?[input.courseId]:(await this.cache.get('learning-courses',3600000,!!input.refresh,()=>this.listCourses())).courses.map(c=>String(c.id));
@@ -271,6 +316,7 @@ export class LearnUsClient {
       }catch(error){if(error instanceof LearnUsError&&error.code==='ENDPOINT_UNAVAILABLE')warnings.add('COMPLETION_ENDPOINT_UNAVAILABLE');else throw error;}
     }
     return {asOf:seoulTimestamp(Date.now()),currentWeek:courses.length===1?courses[0].currentWeek:undefined,courses,requiredIncomplete,completed,excludedOrOptional,scheduled,unknown,warnings:[...warnings]};
+    });
   }
   private registerAttachments(html:string,source:AttachmentRef['sourceType'],parentId:string,courseId?:string) {
     const $=load(html);
@@ -280,6 +326,7 @@ export class LearnUsClient {
     return source==='assignment'?this.assignmentFiles.resolve(html,owner,parentId):attachmentLinks(html,source).map(a=>this.files.register(a.url,a.name,source,owner!,parentId));
   }
   async listFiles(input:{courseId:string;scope?:'course'|'assignments'|'announcements'|'board'|'all';refresh?:boolean}) {
+    return this.fresh.run(input.refresh?'force':this.fresh.getStore(),async()=>{
     this.checkId(input.courseId);const scope=input.scope??'course';
     return this.cache.get(`files:${input.courseId}:${scope}`,1200000,!!input.refresh,async()=>{
       const context=await this.courseContext(input.courseId,input.refresh),items:AttachmentRef[]=[],warnings:string[]=[];
@@ -319,7 +366,7 @@ export class LearnUsClient {
             remaining--;
             try{
               const path=`/mod/ubboard/view.php?id=${board.id}${page?`&page=${page}`:''}`;
-              const html=await this.dataRequest('announcement','GET',ORIGIN+path,undefined,async()=>this.coursemos.getBoard(await this.auth.session.getContext(),board.id,page));
+              const html=await this.dataRequest('announcement','GET',ORIGIN+path,undefined,async()=>this.coursemos.getBoard(await this.auth.session.getDataContext(),board.id,page));
               scan.pages++;
               const result=parseAnnouncements(html,board.id,input.courseId,page);
               if(result.warnings.includes('ANNOUNCEMENT_STRUCTURE_UNRECOGNIZED')){
@@ -352,10 +399,11 @@ export class LearnUsClient {
       return {items:[...new Map(items.map(a=>[a.fileId,a])).values()],warnings:[...new Set(warnings)],
         ...(scope==='board'||scope==='all'?{boardScan}:{})};
     });
+    });
   }
   async downloadFile(fileId:string) {
     const courseId=this.files.courseId(fileId),context=await this.courseContext(courseId);
-    return this.dataRequest('file','GET',this.files.requestUrl(fileId),undefined,async()=>this.files.download(fileId,await this.auth.session.getContext(),context),false);
+    return this.dataRequest('file','GET',this.files.requestUrl(fileId),undefined,async()=>this.files.download(fileId,await this.auth.session.getDataContext(),context),false);
   }
   private async withSessionRetry<T>(request: () => Promise<T>,authenticated=false): Promise<T> {
     try {
@@ -368,7 +416,7 @@ export class LearnUsClient {
   }
   private async html(path: string,authenticated=false): Promise<string> {
     return this.dataRequest('page','GET',ORIGIN+path,undefined,async () => {
-      const response = await getText(await this.auth.session.getContext(),ORIGIN+path);
+      const response = await getText(await this.auth.session.getDataContext(),ORIGIN+path);
       assertActiveSession(response.status,response.url,response.text);
       if (path.startsWith('/mod/assign/view.php') && learnUsUrl(response.url)) {
         if (response.status === 404 || response.status === 410) throw new LearnUsError('NOT_FOUND');
@@ -378,14 +426,13 @@ export class LearnUsClient {
             /invalid course module|course module is incorrect/i.test($('#region-main .alert-danger,.errorbox').text()))throw new LearnUsError('NOT_FOUND');
         }
       }
-      if (response.status >= 500) throw new LearnUsError('NETWORK_ERROR');
-      if (!response.ok) throw new LearnUsError('NETWORK_ERROR');
+      if (!response.ok) throw httpFailure('NETWORK_ERROR',response.status,response.retryAfter);
       if (!authenticatedHtml(response.text,response.url)) throw new LearnUsError('PARSE_ERROR');
       return response.text;
     },true,authenticated);
   }
   private async courseHtml(courseId:string,authenticated=false):Promise<string>{
-    return this.dataRequest('page','GET',`${ORIGIN}/course/view.php?id=${courseId}`,undefined,async()=>this.coursemos.getCourseHtml(await this.auth.session.getContext(),courseId),true,authenticated);
+    return this.dataRequest('page','GET',`${ORIGIN}/course/view.php?id=${courseId}`,undefined,async()=>this.coursemos.getCourseHtml(await this.auth.session.getDataContext(),courseId),true,authenticated);
   }
   async upcoming(input: UpcomingInput): Promise<UpcomingResult> {
     const parsed = upcomingInput.safeParse(input);
@@ -403,7 +450,7 @@ export class LearnUsClient {
     for (let page = 0; page < 100; page++) {
       const args={timesortfrom:start,timesortto:end,aftereventid,limitnum:50,limittononsuspendedevents:true};
       const events = await this.dataRequest('calendar','POST',`${ORIGIN}/lib/ajax/service.php?info=core_calendar_get_action_events_by_timesort`,args,async () => this.ajax.getActionEventsByTimesort(
-        await this.auth.session.getContext(), this.auth.session.sesskey,
+        await this.auth.session.getDataContext(), this.auth.session.sesskey,
         args,
       ),true,true);
       for (const value of events) {
@@ -444,7 +491,18 @@ export class LearnUsClient {
     return result;
     },result=>result.warnings.length===0);
   }
-  async listCourses(includeCourseDates=false,refresh=false):Promise<{courses:Course[];warnings:string[]}> {
+  async listCourses(includeCourseDates=false,refresh=false):Promise<{courses:Course[];warnings:string[];cachedAt?:string}> {
+    return this.requests.tool('list_courses',()=>this.fresh.run(refresh?'force':this.fresh.getStore(),async()=>{
+      const load=()=>this.loadCourses(includeCourseDates,refresh),account=this.account(),disk=this.disk;
+      if(!includeCourseDates||!disk||!account||this.settings?.get('cacheTtlSeconds')===0)return load();
+      const {value,cachedAt}=await disk.get(account,'courses',{freshMs:5*60000,maxAgeMs:5*60000,refresh:!!this.fresh.getStore()},
+        async()=>{const listed=await load();if(listed.courses.length)void disk.cleanup(account,new Set(listed.courses.map(course=>course.id)));return listed;},
+        value=>value.warnings.length===0,()=>this.account()===account);
+      if(this.account()!==account)throw new LearnUsError('AUTH_REQUIRED');
+      return {...value,...(cachedAt?{cachedAt}:{})};
+    }));
+  }
+  private async loadCourses(includeCourseDates:boolean,refresh:boolean) {
     await this.auth.ensureAuthenticated();
     if(!includeCourseDates)return this.generalCache.get('courses',30000,refresh,
       async()=>parseDashboard(await this.html('/',true)),result=>result.warnings.length===0);
@@ -463,7 +521,7 @@ export class LearnUsClient {
   private quizView(quizId:number,refresh=false,onLoad?:(result:QuizView)=>void) {
     return this.generalCache.get(`quiz-view:${quizId}`,25000,refresh,async()=>{
       const html=await this.dataRequest('page','GET',ORIGIN+'/mod/quiz/view.php?id='+quizId,undefined,
-        async()=>this.coursemos.getQuizView(await this.auth.session.getContext(),String(quizId)),true,true);
+        async()=>this.coursemos.getQuizView(await this.auth.session.getDataContext(),String(quizId)),true,true);
       const result=parseQuizView(html);
       onLoad?.(result);
       return result;
@@ -529,6 +587,41 @@ export class LearnUsClient {
       return {cmid, url:ORIGIN + path, ...parseAssignment(html),attachments:this.registerAttachments(html,'assignment',String(cmid))};
     },result=>result.warnings.length===0);
   }
+  private async assignmentIndex(courseId:number):Promise<AssignmentIndex|undefined> {
+    return this.requests.stage('assignment index',async()=>{
+      try{
+        const parsed=parseAssignmentIndex(await this.html('/mod/assign/index.php?id='+courseId));
+        if(parsed)this.requests.count('assignment index parsed');
+        if(!parsed?.completeSummary)this.requests.count('assignment index fallback');
+        return parsed;
+      }catch(error){
+        rethrowAuthError(error);
+        this.requests.count('assignment index fallback');
+      }
+    });
+  }
+  private async assignmentOverview(cmid:number,courseId:number,index?:AssignmentIndex) {
+    const disk=this.disk,account=this.account(),revision=this.mutation;
+    const row=index?.rows.get(cmid),key='assignment-summary:'+cmid;
+    const enabled=!!(disk&&account&&row&&index?.completeSummary&&this.settings?.get('cacheTtlSeconds')!==0);
+    const previous=enabled&&this.fresh.getStore()!=='force'&&index&&row?await disk.peek<Assignment>(account,key):undefined;
+    if(previous&&index&&row&&sameAssignmentIndexRow(index,row,previous)){
+      this.requests.count('assignment index unchanged');
+      return previous;
+    }
+    const changed=!!(previous&&index&&row);
+    if(changed)this.requests.count('assignment index changed detail');
+    else if(index)this.requests.count('assignment index fallback detail');
+    const item=changed?await this.getAssignment(cmid,true):await this.getAssignment(cmid);
+    if(enabled){
+      const {title,dueDate,dueDateSource,dueDateConfidence,submissionStatus,gradingStatus,grade,lastModified,timeRemaining,warnings}=item;
+      const current=()=>this.account()===account&&revision===this.mutation;
+      await disk.get<Assignment>(account,key,{freshMs:120000,maxAgeMs:3*60000,refresh:true,courseId},
+        async()=>({cmid,url:item.url,title,dueDate,dueDateSource,dueDateConfidence,submissionStatus,gradingStatus,grade,lastModified,
+          timeRemaining,warnings,attachments:[],extraFields:[]}),value=>value.warnings.length===0,current);
+    }
+    return item;
+  }
   async listAnnouncements(input: {courseId?:string;limit?:number} = {}, window?:{start:number;end:number}): Promise<AnnouncementListResult> {
     const parsed = announcementListInput.safeParse(input);
     if (!parsed.success) throw new LearnUsError('PARSE_ERROR');
@@ -578,7 +671,7 @@ export class LearnUsClient {
           requests++;
           try {
             boardRequestCount++;
-            const html = await this.dataRequest('announcement','GET',`${ORIGIN}/mod/ubboard/view.php?id=${moduleId}${page?`&page=${page}`:''}`,undefined,async()=>this.coursemos.getBoard(await this.auth.session.getContext(),moduleId,page),true,true);
+            const html = await this.dataRequest('announcement','GET',`${ORIGIN}/mod/ubboard/view.php?id=${moduleId}${page?`&page=${page}`:''}`,undefined,async()=>this.coursemos.getBoard(await this.auth.session.getDataContext(),moduleId,page),true,true);
             const result = parseAnnouncements(html,moduleId,sourceCourseId,page);
             if (result.warnings.includes('NO_ANNOUNCEMENTS_FOUND')) emptyBoards++;
             if(result.warnings.includes('ANNOUNCEMENT_STRUCTURE_UNRECOGNIZED'))parserMismatchCount++;
@@ -632,7 +725,7 @@ export class LearnUsClient {
     },result=>result.warnings.length===0);
   }
   private articleHtml(moduleId:string,articleId:string,authenticated=false):Promise<string> {
-    return this.dataRequest('announcement','GET',`${ORIGIN}/mod/ubboard/article.php?id=${moduleId}&bwid=${articleId}`,undefined,async()=>this.coursemos.getArticle(await this.auth.session.getContext(),moduleId,articleId),true,authenticated);
+    return this.dataRequest('announcement','GET',`${ORIGIN}/mod/ubboard/article.php?id=${moduleId}&bwid=${articleId}`,undefined,async()=>this.coursemos.getArticle(await this.auth.session.getDataContext(),moduleId,articleId),true,authenticated);
   }
   async getAnnouncement(moduleId: string, articleId: string) {
     if (!learnusId.safeParse(moduleId).success || !learnusId.safeParse(articleId).success) throw new LearnUsError('PARSE_ERROR');
@@ -645,7 +738,7 @@ export class LearnUsClient {
     if (!parsed.success) throw new LearnUsError('PARSE_ERROR');
     await this.auth.ensureAuthenticated();
     return this.generalCache.get(`notifications:${parsed.data.limit}`,7000,false,async()=>{
-      const html = await this.dataRequest('notification','POST',`${ORIGIN}/theme/coursemosv2/action.php`,{type:'userInfoNotifications'},async()=>this.coursemos.getNotificationHtml(await this.auth.session.getContext(),this.auth.session.sesskey),true,true);
+      const html = await this.dataRequest('notification','POST',`${ORIGIN}/theme/coursemosv2/action.php`,{type:'userInfoNotifications'},async()=>this.coursemos.getNotificationHtml(await this.auth.session.getDataContext(),this.auth.session.sesskey),true,true);
       const result = parseNotifications(html);
       return {...result,items:result.items.slice(0,parsed.data.limit)};
     },result=>result.warnings.length===0);
@@ -653,10 +746,26 @@ export class LearnUsClient {
   async getWeeklyTasks(input:WeeklyTasksInput={}):Promise<LearnUsOverview> {
     const parsed=weeklyTasksInput.safeParse(input);
     if(!parsed.success)throw new LearnUsError('PARSE_ERROR');
-    const {courseId,...range}=parsed.data;
-    return this.getOverview({...range,...(courseId?{courseId:Number(courseId)}:{}),includeLearning:true},true);
+    const {courseId,includeCompleted,...range}=parsed.data;
+    return this.getOverview({...range,...(courseId?{courseId:Number(courseId)}:{}),includeLearning:true},true,includeCompleted);
   }
-  async getOverview(input:OverviewInput={},weekly=false):Promise<LearnUsOverview> {
+  async getOverview(input:OverviewInput={},weekly=false,includeCompleted=true):Promise<LearnUsOverview> {
+    const refresh=input.refresh===true;
+    return this.requests.tool(weekly?'get_weekly_tasks':'get_overview',async()=>{
+      const load=()=>this.fresh.run(refresh?'force':undefined,()=>this.loadOverview(input,weekly,includeCompleted));
+      const account=this.account();
+      if(!weekly||!account||!this.disk||this.settings?.get('cacheTtlSeconds')===0)return load();
+      const {refresh:ignored,...filters}=input;
+      void ignored;
+      const key='weekly:'+seoulTimestamp(Date.now()).slice(0,10)+':'+JSON.stringify([filters,includeCompleted,process.env.LEARNUS_COURSE_CONTEXT_OVERRIDES??'']);
+      const result=await this.disk.get(account,key,{freshMs:2*60000,maxAgeMs:5*60000,refresh,revalidateOnFirstRead:true},async background=>
+        background?this.requests.tool('cache_revalidation',()=>this.fresh.run('revalidate',()=>this.loadOverview(input,weekly,includeCompleted)),true):load(),
+        value=>!value.warnings.some(warning=>/UNAVAILABLE|_PARTIAL|STRUCTURE_UNRECOGNIZED/.test(warning)),()=>this.account()===account);
+      if(this.account()!==account)throw new LearnUsError('AUTH_REQUIRED');
+      return {...result.value,...(result.cachedAt?{cachedAt:result.cachedAt,...(result.stale?{stale:true}:{})}:{})};
+    });
+  }
+  private async loadOverview(input:OverviewInput,weekly:boolean,includeCompleted:boolean):Promise<LearnUsOverview> {
     const parsed=overviewInput.safeParse(input);
     if(!parsed.success)throw new LearnUsError('PARSE_ERROR');
     const options=parsed.data,day=86400000,koreaNow=new Date(Date.now()+9*3600000),monday=new Date(koreaNow.getTime()-((koreaNow.getUTCDay()+6)%7)*day);
@@ -690,7 +799,7 @@ export class LearnUsClient {
       courses:[{id:options.courseId,url:`${ORIGIN}/course/view.php?id=${options.courseId}`}],warnings:[],
     }):this.listCourses()).catch(unavailable('COURSES_UNAVAILABLE')):Promise.resolve(undefined);
     const upcomingTask=options.includeUpcoming?this.upcoming({from,to,limit,...(options.courseId?{courseId:options.courseId}:{})}).catch(unavailable('UPCOMING_UNAVAILABLE')):Promise.resolve(undefined);
-    const announcementsTask=options.includeAnnouncements?this.listAnnouncements({limit,...(options.courseId?{courseId:String(options.courseId)}:{})},{start:start*1000,end:end*1000}).catch(unavailable('ANNOUNCEMENTS_UNAVAILABLE')):Promise.resolve(undefined);
+    const announcementsTask=options.includeAnnouncements?this.requests.stage('announcements',()=>this.listAnnouncements({limit,...(options.courseId?{courseId:String(options.courseId)}:{})},{start:start*1000,end:end*1000})).catch(unavailable('ANNOUNCEMENTS_UNAVAILABLE')):Promise.resolve(undefined);
     const notificationsTask=options.includeNotifications?this.listNotifications({limit}).catch(unavailable('NOTIFICATIONS_UNAVAILABLE')):Promise.resolve(undefined);
     const assignmentModules=new Map<string,number|null>();
     const courseNames=new Map<number,string>();
@@ -700,19 +809,17 @@ export class LearnUsClient {
         const name=shortCourseName(course.name);
         if(name)courseNames.set(course.id,name);
       }
-      const activities:PromiseSettledResult<{courseId:number;activities:Activity[]}>[]=[];
-      for(let offset=0;offset<listed.courses.length;offset+=3)activities.push(...await settledData(listed.courses.slice(offset,offset+3).map(async course=>{
+      return this.requests.stage('course activities',()=>settledData(listed.courses.map(async course=>{
         const {activities,courseName}=await this.listActivities(course.id,options.includeLearning);
         if(courseName)courseNames.set(course.id,courseName);
         return {courseId:course.id,activities};
       })));
-      return activities;
     }):Promise.resolve(undefined);
     const assignmentsTask=options.includeAssignments?Promise.all([coursesTask,activitiesTask]).then(async ([listed,activities])=>{
       if(!listed||!activities){warnings.add('ASSIGNMENTS_UNAVAILABLE');return;}
       for(const warning of listed.warnings)warnings.add(warning);
       result.resources=[];
-      for(const entry of activities)if(entry.status==='fulfilled')for(const activity of entry.value.activities)if(activity.id&&['ubfile','resource','folder'].includes(activity.module??''))result.resources.push({cmid:activity.id,courseId:entry.value.courseId,completionState:activity.completionState,classification:activity.completionState==='complete'?'completed':activity.completionState==='incomplete'?'actionable':activity.completionState==='unknown'?'unknown':'informational'});
+      for(const entry of activities)if(entry.status==='fulfilled')for(const activity of entry.value.activities)if(activity.id&&['ubfile','resource','folder'].includes(activity.module??'')&&(includeCompleted||activity.completionState!=='complete'))result.resources.push({cmid:activity.id,courseId:entry.value.courseId,completionState:activity.completionState,classification:activity.completionState==='complete'?'completed':activity.completionState==='incomplete'?'actionable':activity.completionState==='unknown'?'unknown':'informational'});
       result.resources=take('resources',result.resources);
       const refs=new Map<string,{cmid:number;courseId:number;completionState:AssignmentSummary['completionState'];title?:string}>(),failedCourses=activities.filter(value=>value.status==='rejected').length;
       for(const value of activities)if(value.status==='fulfilled')for(const activity of value.value.activities){
@@ -722,8 +829,18 @@ export class LearnUsClient {
         if(activity.instanceId){const key=`${courseId}:${activity.instanceId}`;assignmentModules.set(key,assignmentModules.has(key)?null:activity.id);}
       }
       const values=[...refs.values()];
-      const details:PromiseSettledResult<Awaited<ReturnType<LearnUsClient['getAssignment']>>>[]=[];
-      for(let offset=0;offset<values.length;offset+=3)details.push(...await settledData(values.slice(offset,offset+3).map(ref=>this.getAssignment(ref.cmid))));
+      const counts=new Map<number,number>();
+      for(const ref of values)counts.set(ref.courseId,(counts.get(ref.courseId)??0)+1);
+      const indexes=new Map<number,Promise<AssignmentIndex|undefined>>();
+      if(weekly&&this.disk&&this.account()&&this.settings?.get('cacheTtlSeconds')!==0)
+        for(const [courseId,count] of counts)if(count>=3)indexes.set(courseId,this.assignmentIndex(courseId));
+      const upcoming=await upcomingTask;
+      const inRange=new Set((upcoming?.events??[]).flatMap(event=>event.module==='assign'&&event.cmid?[event.cmid]:[]));
+      const details=await this.requests.stage('assignment details',()=>settledData(values.map(async ref=>{
+        const index=await indexes.get(ref.courseId);
+        const load=()=>weekly&&indexes.has(ref.courseId)?this.assignmentOverview(ref.cmid,ref.courseId,index):this.getAssignment(ref.cmid);
+        return inRange.has(ref.cmid)?this.requests.prioritize(load):load();
+      })));
       const items:AssignmentSummary[]=[],undated:AssignmentSummary[]=[];
       for(const [index,value] of details.entries()){
         const ref=values[index];
@@ -738,6 +855,7 @@ export class LearnUsClient {
         const item=value.value,due=dateTimestamp(item.dueDate);
         for(const warning of item.warnings)warnings.add(warning);
         const classification=assignmentClassification(item);
+        if(!includeCompleted&&classification==='completed')continue;
         const firstDue=classification==='actionable'?overdueAssignmentStart:start;
         const outsideRange=due!==undefined&&(due<firstDue*1000||due>end*1000);
         const unconfirmedOutsideRange=outsideRange&&ref.completionState==='incomplete'&&item.dueDateSource==='description'&&item.dueDateConfidence==='low';
@@ -759,7 +877,13 @@ export class LearnUsClient {
       if(undated.length)result.undatedAssignments=takeAssignments('undatedAssignments',undated);
       return takeAssignments('assignments',items);
     }):Promise.resolve(undefined);
-    const [courses,upcoming,announcements,notifications,assignments,activities]=await Promise.all([coursesTask,upcomingTask,announcementsTask,notificationsTask,assignmentsTask,activitiesTask]);
+    const attendanceTask=options.includeLearning?Promise.all([coursesTask,upcomingTask]).then(([listed,calendar])=>{
+      const ids=options.courseId?[options.courseId]:(listed?.courses??[]).map(course=>course.id);
+      return this.requests.stage('attendance reports',async()=>({ids,reports:await settledData(
+        ids.map(id=>this.getVideoAttendance({courseId:String(id)},calendar?.events??[])))}));
+    }):Promise.resolve(undefined);
+    const [courses,upcoming,announcements,notifications,assignments,activities,attendance]=await Promise.all(
+      [coursesTask,upcomingTask,announcementsTask,notificationsTask,assignmentsTask,activitiesTask,attendanceTask]);
     if(options.includeCourses&&courses){result.courses=take('courses',dedupeBy(courses.courses,course=>courseIdentity(course.id)));for(const warning of courses.warnings)warnings.add(warning);}
     if(options.includeUpcoming&&upcoming){
       result.upcoming=take('upcoming',dedupeBy(upcoming.events,event=>calendarEventIdentity(event.id)).sort((a,b)=>a.timesort-b.timesort)).map(event=>{
@@ -779,25 +903,24 @@ export class LearnUsClient {
       for(const warning of announcements.warnings)warnings.add(warning);
     }
     if(options.includeNotifications&&notifications){result.notifications=take('notifications',dedupeBy(notifications.items,item=>notificationIdentity(item)).filter(item=>{const time=announcementTime(item.createdAt);return time===undefined||(time>=start*1000&&time<=end*1000);}).sort((a,b)=>(announcementTime(b.createdAt)??-Infinity)-(announcementTime(a.createdAt)??-Infinity))).map(item=>({...item,text:item.text&&[...item.text].length>200?[...item.text].slice(0,197).join('')+'...':item.text}));for(const warning of notifications.warnings)warnings.add(warning);}
-    if(options.includeLearning){result.learning={actionable:[],completed:[],unknown:[]};const ids=options.courseId?[options.courseId]:(courses?.courses??[]).map(c=>c.id);if(!courses&&!options.courseId)warnings.add('LEARNING_UNAVAILABLE');
+    if(attendance){result.learning={actionable:[],...(includeCompleted?{completed:[]}:{}),unknown:[]};const {ids,reports}=attendance;if(!courses&&!options.courseId)warnings.add('LEARNING_UNAVAILABLE');
       const scheduled:NonNullable<LearnUsOverview['scheduledActivities']>=[];
       for(const entry of activities??[])if(entry.status==='fulfilled')for(const quiz of entry.value.activities){
         if(quiz.type==='quiz'&&quiz.id&&quiz.state==='not_yet_available')scheduled.push({type:'quiz',cmid:quiz.id,courseId:entry.value.courseId,
           courseName:courseNames.get(entry.value.courseId),title:quiz.name,url:quiz.url,state:'not_yet_available',availableFrom:quiz.availableFrom,availableUntil:quiz.availableUntil,lateUntil:quiz.lateUntil,
           availableFromSource:quiz.availableFromSource,availableFromConfidence:quiz.availableFromConfidence});
       }
-      for(let offset=0;offset<ids.length;offset+=3){
-        const reports=await settledData(ids.slice(offset,offset+3).map(id=>this.getVideoAttendance({courseId:String(id)},upcoming?.events??[])));
+      {
         for(const [index,report] of reports.entries()){
           if(report.status==='rejected'){warnings.add('LEARNING_UNAVAILABLE');continue;}
-          if(report.value.courseName)courseNames.set(ids[offset+index],report.value.courseName);
+          if(report.value.courseName)courseNames.set(ids[index],report.value.courseName);
           for(const item of report.value.items){
             const courseName=item.courseName??courseNames.get(Number(item.courseId));
             const video=courseName?{...item,courseName}:item;
             if(video.state==='not_yet_available'){
               if(video.attendanceTarget!=='no')scheduled.push({type:'vod',cmid:Number(video.videoId),courseId:Number(video.courseId),
                 courseName,title:video.title,url:video.url,state:'not_yet_available',availableFrom:video.availableFrom,availableUntil:video.availableUntil,lateUntil:video.lateUntil});
-            }else if(video.state==='completed')result.learning.completed.push(video);
+            }else if(video.state==='completed')result.learning.completed?.push(video);
             else if(requiredVideo(video))result.learning.actionable.push(video);
             else if(video.attendanceTarget!=='no')result.learning.unknown.push(video);
           }
@@ -805,7 +928,8 @@ export class LearnUsClient {
       }
       for(const item of scheduled)item.courseName??=courseNames.get(item.courseId);
       if(scheduled.length)result.scheduledActivities=take('scheduledActivities',scheduled.sort((a,b)=>(dateTimestamp(a.availableFrom)??Infinity)-(dateTimestamp(b.availableFrom)??Infinity)||a.cmid-b.cmid));
-      for(const key of ['actionable','completed','unknown'] as const)result.learning[key]=take(`learning.${key}`,result.learning[key]);
+      for(const key of ['actionable','unknown'] as const)result.learning[key]=take(`learning.${key}`,result.learning[key]);
+      if(result.learning.completed)result.learning.completed=take('learning.completed',result.learning.completed);
     }
     result.truncated=truncations.size>0;
     if(result.truncated)result.truncatedSections=[...truncations.values()];

@@ -8,7 +8,7 @@ it.skipIf(!enabled)('M8.6 validates optional real completion and video evidence 
   const auth=new PlaywrightAuthManager(new EnvironmentCredentialProvider()),client=new LearnUsClient(auth);
   try{const courses=await client.listCourses();const course=courses.courses[0];if(!course)return;
     const detail=await client.getCourse(course.id);
-    const response=await (await auth.session.getContext()).request.get(`https://ys.learnus.org/course/view.php?id=${course.id}`,{timeout:30000});
+    const response=await (await auth.session.getDataContext()).request.get(`https://ys.learnus.org/course/view.php?id=${course.id}`,{timeout:30000});
     try{const $=load(await response.text());$('.activity[id]').each((_,node)=>{const cmid=Number($(node).attr('id')?.match(/^module-(\d+)$/)?.[1]);const icons=$(node).find('img').toArray().map(n=>$(n).attr('src')??'');const yes=icons.some(s=>s.includes('completion-auto-y')),no=icons.some(s=>s.includes('completion-auto-n'));if(yes!==no&&detail.activities.find(a=>a.id===cmid)?.completionState!==(yes?'complete':'incomplete'))throw Error();});}finally{await response.dispose();}
     if(!detail.activities.every(a=>['complete','incomplete','unknown','not_tracked'].includes(a.completionState??'')))throw Error();
     const overview=await client.getOverview({courseId:course.id,includeLearning:true});

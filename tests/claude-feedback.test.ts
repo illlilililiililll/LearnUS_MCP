@@ -29,7 +29,7 @@ function harness(getBody:(url:URL)=>{body:string;status?:number}=()=>({body:mark
     return response(url,body,status);
   });
   const post = vi.fn(async (url:string) => response(url,JSON.stringify([{error:false,data:{events}}])));
-  vi.spyOn(auth.session,'getContext').mockResolvedValue({request:{get,post}} as never);
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:{get,post}} as never);
   return {client:new LearnUsClient(auth),get,post,ensure};
 }
 function overviewSources(client:LearnUsClient) {
@@ -379,7 +379,7 @@ it('Correction 3 classifies offline graded assignments without submission as com
     sources.assignments.mockImplementation(async id=>({
       ...assignment(id,'제출 안 함'),...(id===4560958?graded:{gradingStatus:'채점 안 됨',grade:'-'}),
     }));
-    for(const summary of [await client.getOverview({...recheckRange,courseId:recheckCourseId}),await client.getWeeklyTasks({...recheckRange,courseId:String(recheckCourseId)})]){
+    for(const summary of [await client.getOverview({...recheckRange,courseId:recheckCourseId}),await client.getWeeklyTasks({...recheckRange,courseId:String(recheckCourseId),includeCompleted:true})]){
       expect(summary.assignments).toMatchObject([{cmid:4560958,submissionStatus:'제출 안 함',classification:'completed'}]);
       expect(summary.undatedAssignments).toMatchObject([{cmid:4560959,classification:'actionable'}]);
     }
@@ -648,7 +648,7 @@ it('Recheck 7 falls through mixed VOD terms to assignment and quiz deadlines and
     const saved=await client.downloadFile(file.fileId);
     expect(path.basename(path.dirname(path.dirname(saved.path)))).toBe('2026-2');
     expect(download.mock.calls[0][2].semester).toEqual(videos.semester);
-    expect(get.mock.calls).toHaveLength(requestCount);
+    expect(get.mock.calls.slice(requestCount).map(([url])=>new URL(url).pathname)).toContain('/course/view.php');
   }finally{download.mockRestore();clock.mockRestore();}
 });
 

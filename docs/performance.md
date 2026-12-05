@@ -1,26 +1,57 @@
-# LearnUs request performance
+# LearnUs 조회 성능
 
-M8 adds internal request metrics, a process-wide data-request concurrency limit, identical-request coalescing, and short normalized-result TTL caches. Authentication navigation and probes are outside the data limiter. Metrics are available only from `LearnUsClient.performanceMetrics()` for tests and benchmarks; MCP responses and normal logs do not include them.
+[읽기 도구별 결과 비교와 복원 내역](quality-comparison.md)
 
-`LEARNUS_MAX_CONCURRENT_REQUESTS` defaults to `4` and accepts integers from 1 through 32. Invalid values fall back to 4. `LEARNUS_CACHE_ENABLED=0` disables the new general TTL cache while retaining request coalescing, the limiter, timetable disk cache, and existing feature-specific caches.
+## 23회차 합성 벤치마크
 
-## Synthetic benchmark
+동일한 11개 강좌 픽스처에서 로그인 완료 후 빈 조회 캐시로 시작했습니다. 강좌당 과제 6개, 퀴즈 2개, 네트워크 요청당 25ms 지연을 사용했습니다. 아래 시간은 3회 중앙값입니다. 과제 인덱스 재사용은 별도의 디스크 캐시 픽스처에서 검증했습니다.
 
-Run `npm run benchmark:performance`. The fixture contains only synthetic labels and IDs. These September 2026 measurements are local process timings, so request counts are the stable comparison and elapsed time is diagnostic only.
+| 빌드 | 동시성 | 주간 조회 요청 | 주간 조회 중앙값 |
+| --- | ---: | ---: | ---: |
+| 기준선 `92113d5` | 6 | 148 | 1,864 ms |
+| 22회차 | 6 | 21 | 247 ms |
+| 23회차 | 6 | 133 | 997 ms |
+| 23회차 | 8 | 133 | 880 ms |
 
-| Scenario | Baseline requests | Optimized requests | Cache hits | Coalesced | Baseline / optimized elapsed |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| overview cold | 4 | 4 | 0 | 2 | 40.06 / 5.86 ms |
-| overview warm | 4 | 0 | 5 | 0 | 13.33 / 0.46 ms |
-| get course twice | 2 | 1 | 1 | 0 | 1.91 / 1.75 ms |
-| concurrent get course ×3 | 1 | 1 | 0 | 2 | 1.68 / 1.14 ms |
+| 요청 경로 | 기준선 | 22회차 | 23회차 |
+| --- | ---: | ---: | ---: |
+| 과제 상세 | 66 | 6 | 66 |
+| 퀴즈 상세 | 22 | 0 | 22 |
+| 공지 게시판 | 21 | 0 | 20 |
+| 출석 리포트 | 11 | 2 | 11 |
+| 강좌·달력·대시보드 등 | 28 | 13 | 14 |
 
-The baseline uses the same orchestration with the general TTL cache disabled. Both modes retain identical in-flight request coalescing, matching the pre-M8 behavior for concurrent dashboard/course reads.
+23회차에서 복원한 퀴즈·공지·출석 확인이 요청 증가의 주원인입니다. 과제 상세가 66건으로 가장 많은 요청을 차지합니다. 동시성 6의 대표 1회에서 공지 분기가 전체 1,008ms 중 약 1,005ms에 끝났고 출석 분기는 753ms, 과제 상세 분기는 698ms에 끝났습니다. 분기별 기록에는 하위 요청과 공유 작업을 기다린 시간이 포함됩니다. HTTP 경로별 표는 실제 요청을 한 번씩 셉니다.
 
-## Cache boundaries
+동시성 8은 합성 중앙값을 약 12% 줄였습니다. 기본값은 검증된 6을 유지했습니다. 실계정에서 6과 8의 시간 및 서버 제한 응답을 비교할 수 있습니다. 달력과 범위 내 과제에 우선순위를 주며, 429 또는 5xx 응답이 생기면 전역 큐가 감속합니다.
 
-Only normalized successful results are cached: course lists for 30 seconds, course details for 30 seconds, assignments for 25 seconds, upcoming events for 15 seconds, announcement lists for 20 seconds, and notifications for 7 seconds. Results containing parser or endpoint warnings are not stored as normal cache hits. Authentication HTML, raw HTTP bodies, failures, downloads, and announcement details are not TTL-cached.
+## 사용자 Windows 실계정 기록
 
-The existing course/video context, completion, and file-list caches remain feature-specific because they support existing `refresh` behavior and longer feature TTLs. The timetable cache remains the only disk cache. Every general entry and in-flight request includes the authenticated session generation, so a reauthentication cannot reuse data from an older session.
+| 항목 | Chromium 21회차 | HTTP 21회차 | HTTP 22회차 |
+| --- | ---: | ---: | ---: |
+| 콜드 로그인 | 2,921 ms | 1,077 ms | 1,170 ms |
+| 웜 재로그인 | 7,805 ms | 1,068 ms | 1,093 ms |
+| 콜드 로그인부터 강좌 목록까지 | 4,152 ms | 2,192 ms | 2,404 ms |
+| 캐시된 강좌 목록 | 15 ms | 9 ms | 1 ms |
+| 주간 조회 콜드 | 32,840 ms | 35,460 ms | 18,492 ms |
+| 재시작 후 디스크 주간 조회 | — | — | 805 ms |
 
-The remaining latency is cold-page parsing plus endpoints that must paginate or scan multiple courses. Possible M9 payload work should first benchmark summary-field selection for overview assignments, calendar events, and notifications; no external relational response change is justified by the M8 request-count results alone.
+후속 21회차 HTTP 측정에서 주간 조회 중앙값은 18,101ms, 캐시 조회는 18ms였습니다. 당시 대표 콜드 호출은 83건(과제 36, 강좌 13, 퀴즈 13, 공지 12, 출석 8, 달력 1)이었고, 개별 요청의 최대 큐 대기는 11.9초였습니다. 22회차의 과제 상세 36건은 완료 상태 모호 32건, 범위 내 2건, 날짜 미확인·미완료 2건으로 나뉩니다. 출석 8건은 2초부터 17.9초까지 이어졌습니다. 재시작 조회 805ms의 전경 요청 수는 0이었고 서버 제한 응답은 0건이었습니다. 23회차의 실계정 콜드 20초 목표는 측정 대기 중입니다.
+
+## 정책과 재현
+
+- 동일 대시보드와 강좌 페이지, 출석 리포트, 달력 요청을 전역 큐에서 병합합니다. 학기 판정에 필요한 날짜 보완과 게시판 확인을 복원했습니다.
+- 영속 과제 요약은 3분, 주간 결과는 최대 5분입니다. 동일한 날짜·옵션에 맞는 주간 디스크 결과는 재시작 직후 `cachedAt`과 `stale: true`를 표시하며, 백그라운드에서 출처를 재검증합니다. 마감일·제출 상태 등이 바뀌거나 목록의 필수 열이 빠지면 상세를 조회합니다. `refresh: true`는 해당 도구의 캐시를 건너뜁니다.
+- 로컬 합성 픽스처는 완전한 인덱스의 동일 행을 재확인할 때 상세 0건, 마감과 제출 상태가 바뀐 행은 상세 1건을 기록합니다. LearnUs 실서버에서 인덱스 필수 열의 제공 여부를 확인해야 합니다.
+- 벤치의 `hit with warnings`는 캐시 적중에 원래 경고가 포함된 상태입니다. 캐시 적중과 경고 코드는 별개로 기록되며, `ASSIGNMENT_DATE_UNRECOGNIZED` 또한 유지됩니다.
+- `learnus-mcp doctor`에 디스크 항목 수와 바이트를 표시합니다. `learnus-mcp cache clear`는 설정된 계정의 디스크 캐시를 정리합니다.
+
+```powershell
+npm run build
+$env:LEARNUS_MAX_CONCURRENT_REQUESTS = "6"
+node scripts/performance-benchmark.mjs --dist dist --weekly-fanout --verified-dates
+node dist/cli.js bench-login --runs 3 --concurrency 6
+node dist/cli.js bench-login --runs 3 --concurrency 8
+```
+
+`bench-login`은 모드·회차별 오류를 기록하고 다음 회차를 실행합니다. 별도 임시 저장소에서 진짜 콜드, 같은 프로세스의 캐시 적중, 재시작 후 디스크 적중을 측정합니다. 단계별 실제 요청 수와 큐 대기, 서비스 시간, 인덱스 파싱·폴백·변경 상세 카운트를 함께 출력합니다.

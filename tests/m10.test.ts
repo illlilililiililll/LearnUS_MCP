@@ -8,7 +8,7 @@ import {parseCourse} from '../src/parser/course.js';
 it.each([403,404,500])('does not reauthenticate for a normal HTTP %s error',async status=>{
   const auth=new PlaywrightAuthManager({getCredentials:vi.fn()}),ensure=vi.spyOn(auth,'ensureAuthenticated').mockResolvedValue();
   const dispose=vi.fn(),get=vi.fn(async()=>({status:()=>status,ok:()=>false,url:()=> 'https://ys.learnus.org/',text:async()=>'<main>Unavailable</main>',dispose}));
-  vi.spyOn(auth.session,'getContext').mockResolvedValue({request:{get}} as never);
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:{get}} as never);
   await expect(new LearnUsClient(auth).listCourses()).rejects.toThrow('NETWORK_ERROR');
   expect(get).toHaveBeenCalledTimes(1);expect(ensure).toHaveBeenCalledTimes(1);expect(dispose).toHaveBeenCalledTimes(1);
 });
@@ -35,8 +35,9 @@ it('clears failed authentication flights for a later attempt',async()=>{
 it('retries one transient GET transport failure without reauthenticating',async()=>{
   const auth=new PlaywrightAuthManager({getCredentials:vi.fn()}),ensure=vi.spyOn(auth,'ensureAuthenticated').mockResolvedValue();
   const dispose=vi.fn(),response={status:()=>200,ok:()=>true,url:()=> 'https://ys.learnus.org/',text:async()=>'<script>M.cfg={sesskey:"fixture"}</script><a href="/login/logout.php">Logout</a><a href="/course/view.php?id=9">Course</a>',dispose};
-  const get=vi.fn().mockRejectedValueOnce(new Error('synthetic transport failure')),fallbackGet=vi.fn().mockResolvedValueOnce(response),close=vi.fn();
-  vi.spyOn(auth.session,'getContext').mockResolvedValue({request:{get},storageState:vi.fn(async()=>({cookies:[],origins:[]})),browser:()=>({newContext:vi.fn(async()=>({request:{get:fallbackGet},close}))})} as never);
+  const get=vi.fn().mockRejectedValueOnce(new Error('synthetic transport failure')).mockResolvedValueOnce(response);
+  const browser=vi.spyOn(auth.session,'getContext');
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:{get}} as never);
   await expect(new LearnUsClient(auth).listCourses()).resolves.toMatchObject({courses:[{id:9}]});
-  expect(get).toHaveBeenCalledTimes(1);expect(fallbackGet).toHaveBeenCalledTimes(1);expect(ensure).toHaveBeenCalledTimes(1);expect(dispose).toHaveBeenCalledTimes(1);expect(close).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(2);expect(ensure).toHaveBeenCalledTimes(1);expect(dispose).toHaveBeenCalledTimes(1);expect(browser).not.toHaveBeenCalled();
 });

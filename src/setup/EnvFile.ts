@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -29,6 +29,13 @@ export function envFilePath(env=process.env,platform=process.platform,home=os.ho
   const override=env.LEARNUS_ENV_FILE;
   return override?paths.resolve(/^~(?:[/\\]|$)/.test(override)?paths.join(home,override.slice(1)):override):
     paths.join(platformPaths(env,platform,home).config,'.env');
+}
+
+export function dataCachePath(env=process.env,platform=process.platform,home=os.homedir()) {
+  if(platform==='win32')return path.win32.join(env.LOCALAPPDATA||path.win32.join(home,'AppData','Local'),'LearnUS-MCP','cache');
+  if(platform==='darwin')return path.posix.join(home,'Library','Caches','LearnUS-MCP');
+  const base=env.XDG_CACHE_HOME;
+  return path.posix.join(base&&path.posix.isAbsolute(base)?base:path.posix.join(home,'.cache'),'learnus-mcp');
 }
 
 type Entry={key:string;value?:string;start:number;end:number};
@@ -102,18 +109,20 @@ export function windowsDocuments() {
   return documentsLookup;
 }
 
-async function windowsAcl(file:string,write:boolean) {
+async function windowsAcl(file:string,write:boolean,directory=false) {
+  const api=directory?'Directory':'File';
+  const inheritance=directory?"'ContainerInherit,ObjectInherit','None',":'';
   const program=`$ErrorActionPreference='Stop'
 $file=$env:LEARNUS_ACL_FILE
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl=[System.IO.File]::GetAccessControl($file)
+$acl=[System.IO.${api}]::GetAccessControl($file)
 if ($env:LEARNUS_ACL_WRITE -eq '1') {
   if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { $acl.SetOwner($sid) }
   $acl.SetAccessRuleProtection($true,$false)
   foreach ($rule in @($acl.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]))) { $acl.RemoveAccessRuleAll($rule) }
-  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
-  [System.IO.File]::SetAccessControl($file,$acl)
-  $acl=[System.IO.File]::GetAccessControl($file)
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl',${inheritance}'Allow'))
+  [System.IO.${api}]::SetAccessControl($file,$acl)
+  $acl=[System.IO.${api}]::GetAccessControl($file)
 }
 $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier])
 $other=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object {
@@ -133,9 +142,18 @@ if ($open) {
 
 export async function envPermissionsOpen(file:string) {
   const info=await stat(file);
-  return os.platform()==='win32'?windowsAcl(file,false):(info.mode&0o077)!==0;
+  return os.platform()==='win32'?windowsAcl(file,false,info.isDirectory()):(info.mode&0o077)!==0;
 }
 
+export async function privateCacheDirectory(directory:string) {
+  await mkdir(directory,{recursive:true,mode:0o700});
+  const info=await lstat(directory);
+  const canonical=(value:string)=>process.platform==='win32'?value.toLowerCase():value;
+  if(!info.isDirectory()||info.isSymbolicLink()||canonical(await realpath(directory))!==canonical(path.resolve(directory))||
+      process.getuid&&process.getuid()!==info.uid)throw new Error('CACHE_PATH_REDIRECTED');
+  if(process.platform==='win32')await windowsAcl(directory,true,true);
+  else if((info.mode&0o777)!==0o700)await chmod(directory,0o700);
+}
 async function preserveWindowsAcl(file:string,temporary:string) {
   await windowsPowerShell(`$ErrorActionPreference='Stop'
 $sections=[Security.AccessControl.AccessControlSections]::Access

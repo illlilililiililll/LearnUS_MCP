@@ -18,7 +18,7 @@ it.skipIf(!enabled)('reads normalized learning state in one authenticated sessio
   const call=async(name:string,args:Record<string,unknown>)=>{const r=await mcp.callTool({name,arguments:args},undefined,{timeout:240000});check(!r.isError,'tool_success');const c=r.content as {type:string;text?:string}[];check(c[0]?.type==='text','tool_content');return JSON.parse(c[0].text!);};
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(a);await mcp.connect(b);await auth.ensureAuthenticated();
-    const context=await auth.session.getContext(),generation=auth.session.generation;
+    const context=await auth.session.getDataContext(),generation=auth.session.generation;
     const courses=await learnus.listCourses();check(courses.courses.length>0,'courses_available');
     let selected:string|undefined;
     for(const course of courses.courses){const videos=await call('learnus_list_videos',{courseId:String(course.id)});if(videos.items.length){selected=String(course.id);check(videos.items.every((v:Record<string,unknown>)=>typeof v.videoId==='string'&&['required','optional','not_applicable','unknown'].includes(String(v.applicability))),'videos_normalized');break;}}
@@ -26,7 +26,7 @@ it.skipIf(!enabled)('reads normalized learning state in one authenticated sessio
     const attendance=await call('learnus_get_video_attendance',{courseId:selected!});check(['attendance','progress'].includes(attendance.mode),'mode_detected');check(attendance.items.length>0,'report_items');check(attendance.items.every((v:Record<string,unknown>)=>v.progressPercent===undefined||(typeof v.progressPercent==='number'&&v.progressPercent>=0&&v.progressPercent<=100)),'progress_range');
     const overview=await call('learnus_get_learning_overview',{courseId:selected!,week:'current'});check(Array.isArray(overview.requiredIncomplete)&&overview.requiredIncomplete.every((v:Record<string,unknown>)=>v.applicability==='required'),'required_filter');
     const files=await call('learnus_list_files',{courseId:selected!,scope:'course'});check(Array.isArray(files.items)&&files.items.every((f:Record<string,unknown>)=>typeof f.fileId==='string'&&f.courseId===selected),'file_refs');
-    check(auth.session.generation===generation&&await auth.session.getContext()===context,'same_session');
+    check(auth.session.generation===generation&&await auth.session.getDataContext()===context,'same_session');
   }catch(error){throw Error(`LEARNING_INTEGRATION_FAILED ${checkpoint} ${safeCode(error)} ${JSON.stringify(auth.loginDiagnostics)}`);}
   finally{await mcp.close().catch(()=>{});await server.close().catch(()=>{});await auth.close();}
 },600000);
