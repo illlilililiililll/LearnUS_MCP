@@ -15,14 +15,16 @@ const course=(id,edge)=>marker+'<h1 class="coursename">'+(id==='7'?title:'학기
   (id==='7'?assignment(11,'최종 포트폴리오')+assignment(15,'완료 과제')+assignment(16,'연장 과제')+
     activity('vod',12,'온라인 강의','<img src="/completion-auto-n"><div class="contentafterlink">필수 시청</div>')+
     activity('vod',18,'다음 강의 2026-09-14 00:00 ~ 2026-09-18 23:59','<img src="/completion-auto-n">')+
-    activity('quiz',14,'중간 퀴즈','<img src="/completion-auto-n">')+activity('ubfile',13,'한국어 읽기 자료')+activity('ubboard',21,'강좌 공지사항'):
+    activity('vod',19,'완료 강의','<img src="/completion-auto-y">')+
+    activity('quiz',14,'중간 퀴즈','<img src="/completion-auto-n">')+activity('ubfile',13,'한국어 읽기 자료','<img src="/completion-auto-y">')+activity('ubboard',21,'강좌 공지사항'):
     assignment(31,'다른 과제')+activity('quiz',32,'보충 퀴즈'))+'</ul></li>'+
   (id==='7'?'<section class="course-article"><header class="course-article-header"><h5>Announcements</h5></header>'+
     '<a href="/mod/ubboard/view.php?id=21">More</a><div class="article-list-item"><a href="/mod/ubboard/article.php?id=21&amp;bwid=4"><span class="article-subject">한국어 공지</span></a><span class="article-date">2026-09-09</span></div></section>':'')+'</div>';
 const due={11:'2026-09-14T23:59:00+09:00',15:'2026-09-11T23:59:00+09:00',16:'2026-09-20T23:59:00+09:00',31:'2026-09-18T23:59:00+09:00'};
 const event=Object.entries(due).map(([id,date],index)=>({id:index+1,cmid:Number(id),courseid:id==='31'?8:7,modulename:'assign',eventtype:'due',name:'과제 제출 기한',timesort:Date.parse(date)/1000}));
 const report='<table class="user_progress"><tr><th>Week</th><th>Content</th><th>Required time</th><th>Watched time</th><th>Attendance</th></tr>'+
-  '<tr><td>2</td><td><a href="/mod/vod/view.php?id=12">온라인 강의</a></td><td>10:00</td><td>05:00</td><td>X</td></tr></table>';
+  '<tr><td>2</td><td><a href="/mod/vod/view.php?id=12">온라인 강의</a></td><td>10:00</td><td>05:00</td><td>X</td></tr>'+
+  '<tr><td>2</td><td><a href="/mod/vod/view.php?id=19">완료 강의</a></td><td>10:00</td><td>10:00</td><td>O</td></tr></table>';
 const board='<table><tr><th>Title</th><th>Author</th><th>Date</th></tr>'+
   '<tr><td><a href="/mod/ubboard/article.php?id=21&amp;bwid=4">한국어 공지</a></td><td>강사</td><td>2026-09-09</td></tr>'+
   '<tr><td><a href="/mod/ubboard/article.php?id=21&amp;bwid=5">게시판 전용 공지</a></td><td>강사</td><td>2026-09-10</td></tr></table>';

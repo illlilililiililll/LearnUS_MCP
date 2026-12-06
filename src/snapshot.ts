@@ -8,8 +8,6 @@ export type Snapshot={format:1;entries:Record<string,Entry>;uncovered:string[]};
 const object=(value:unknown):Record<string,unknown>=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
 const items=(value:unknown):Record<string,unknown>[]=>Array.isArray(value)?value.map(object):[];
 export async function captureSnapshot(client:Client,range:{from?:string;to?:string}={}):Promise<Snapshot> {
-  const {tools}=await client.listTools();
-  const weekly=tools.find(tool=>tool.name==='learnus_get_weekly_tasks');
   const entries:Snapshot['entries']={};
   const call=async(tool:string,input:Record<string,unknown>={},variant='default')=>{
     const response=await client.callTool({name:'learnus_'+tool,arguments:input},undefined,{timeout:180000});
@@ -22,8 +20,7 @@ export async function captureSnapshot(client:Client,range:{from?:string;to?:stri
   await call('get_setup_status');
   await call('auth_status');
   const rangeInput={...(range.from?{from:range.from}:{}),...(range.to?{to:range.to}:{})};
-  await call('get_weekly_tasks',{...rangeInput,...(weekly?.inputSchema.properties?.includeCompleted?{includeCompleted:true}:{})},'with-completed');
-  await call('get_weekly_tasks',{...rangeInput,...(weekly?.inputSchema.properties?.includeCompleted?{includeCompleted:false}:{})},'without-completed');
+  await call('get_weekly_tasks',rangeInput);
   const listed=await call('list_courses',{refresh:true});
   await call('get_overview',{...rangeInput,includeCourses:true,includeLearning:true,includeNotifications:true});
   await call('get_learning_overview',{week:'all'});

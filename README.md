@@ -88,7 +88,7 @@ C:\Users\me\Desktop\report.docx 를 글쓰기 기말과제에 제출해 줘
 | 자료 | `learnus_list_files`, `learnus_download_file` |
 | 진단 | `learnus_auth_status` |
 
-조회 결과의 해석 기준은 [주간 조회와 학습 상태 해석](docs/weekly-tasks.md)을 참고하세요.
+`learnus_get_weekly_tasks`는 완료된 과제·자료·영상을 기본으로 포함합니다. 완료 항목을 숨기려면 `includeCompleted: false`를 지정하세요. 조회 결과의 해석 기준은 [주간 조회와 학습 상태 해석](docs/weekly-tasks.md)을 참고하세요.
 </details>
 
 ## 설정

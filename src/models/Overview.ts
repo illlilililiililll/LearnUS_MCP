@@ -9,7 +9,7 @@ import { learnusId } from './Announcement.js';
 export const weeklyTasksInput=z.object({
   courseId:learnusId.describe('Exact Moodle course ID returned by a LearnUs course Tool. Omit for all current courses.').optional(),
   from:upcomingInput.shape.from.optional(),to:upcomingInput.shape.to.optional(),
-  includeCompleted:z.boolean().default(false).describe('Include completed assignments, resources, and videos.'),
+  includeCompleted:z.boolean().default(true).describe('Include completed assignments, resources, and videos by default. Set to false to omit them.'),
   refresh:z.boolean().optional().describe('Read fresh LearnUs data.'),
 });
 export type WeeklyTasksInput=z.input<typeof weeklyTasksInput>;

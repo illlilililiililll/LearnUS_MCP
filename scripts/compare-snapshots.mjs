@@ -15,14 +15,6 @@ function normalize(value,tool,path=[]){
   }).map(key=>[key,key==='fileId'&&typeof value[key]==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value[key])?'FILE_ID':normalize(value[key],tool,[...path,key])]));
 }
 
-function hideCompleted(value){
-  const result=structuredClone(value);
-  if(Array.isArray(result.assignments))result.assignments=result.assignments.filter(item=>item.classification!=='completed');
-  if(Array.isArray(result.resources))result.resources=result.resources.filter(item=>item.classification!=='completed');
-  if(result.learning)delete result.learning.completed;
-  return result;
-}
-
 export function compareSnapshots(before,after){
   if(before.format!==1||after.format!==1)throw new Error('UNSUPPORTED_SNAPSHOT_FORMAT');
   const differences=[],allowed=[],tools={};
@@ -34,18 +26,9 @@ export function compareSnapshots(before,after){
     const fail=(path,reason)=>{summary.differences++;differences.push({case:key,path,reason});};
     const allow=(path,reason)=>{summary.allowed++;allowed.push({case:key,path,reason});};
     if(!left||!right){fail('$','case missing');continue;}
-    const expectedCompleted=key==='get_weekly_tasks:with-completed'?true:key==='get_weekly_tasks:without-completed'?false:undefined;
-    const input=entry=>Object.fromEntries(Object.entries(entry.input).filter(([name,value])=>
-      !(expectedCompleted!==undefined&&name==='includeCompleted'&&value===expectedCompleted))
-      .sort(([a],[b])=>a.localeCompare(b)));
+    const input=entry=>Object.fromEntries(Object.entries(entry.input).sort(([a],[b])=>a.localeCompare(b)));
     if(left.tool!==right.tool||JSON.stringify(input(left))!==JSON.stringify(input(right)))fail('$.input','tool or input changed');
     if(left.error!==right.error)fail('$','tool success changed');
-    let leftValue=normalize(left.value,tool),rightValue=normalize(right.value,tool);
-    if(key==='get_weekly_tasks:without-completed'&&left.input.includeCompleted===undefined&&!left.error&&leftValue&&typeof leftValue==='object'){
-      const filtered=hideCompleted(leftValue);
-      if(JSON.stringify(filtered)!==JSON.stringify(leftValue))allow('$','completed items omitted by requested mode');
-      leftValue=filtered;
-    }
     const walk=(a,b,at)=>{
       if(Object.is(a,b))return;
       if(Array.isArray(a)&&Array.isArray(b)){
@@ -64,7 +47,7 @@ export function compareSnapshots(before,after){
         walk(a[field],b[field],location);
       }
     };
-    walk(leftValue,rightValue,'$');
+    walk(normalize(left.value,tool),normalize(right.value,tool),'$');
   }
   return {tools,differences,allowed,uncovered:[...new Set([...before.uncovered,...after.uncovered])]};
 }

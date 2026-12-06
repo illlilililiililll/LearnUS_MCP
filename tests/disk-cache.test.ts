@@ -142,6 +142,24 @@ it('returns the prior weekly snapshot on restart and refreshes it before the nex
   expect(await second.getWeeklyTasks(input)).not.toHaveProperty('cachedAt');
 });
 
+it('keeps the weekly cache for completed items separate from the opt-out cache',async()=>{
+  const {root,clock}=await fixture(),{instance}=client(root,clock);
+  const input={courseId:'7',from:'2026-12-02',to:'2026-12-10'};
+  vi.spyOn(instance,'listActivities').mockResolvedValue({
+    activities:[{id:12,type:'unknown',module:'resource',completionState:'complete'}],
+  });
+  expect((await instance.getWeeklyTasks({...input,includeCompleted:false})).resources).toEqual([]);
+  const defaults=await instance.getWeeklyTasks(input);
+  expect(defaults.resources).toMatchObject([{cmid:12,classification:'completed'}]);
+  expect(defaults.cachedAt).toBeUndefined();
+  expect(await instance.getWeeklyTasks({...input,includeCompleted:true})).toMatchObject({
+    cachedAt:expect.any(String),resources:[{cmid:12,classification:'completed'}],
+  });
+  expect(await instance.getWeeklyTasks({...input,includeCompleted:false})).toMatchObject({
+    cachedAt:expect.any(String),resources:[],
+  });
+});
+
 it('revalidates a complete assignment index, reuses unchanged details, and sees deadline and submission changes',async()=>{
   const {root,clock}=await fixture(),{get,instance,setState}=client(root,clock);
   vi.spyOn(instance,'listActivities').mockResolvedValue({activities:[11,12,13].map(id=>({id,type:'assign',completionState:'incomplete'}))});

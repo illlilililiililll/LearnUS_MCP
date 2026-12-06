@@ -92,10 +92,10 @@ it('checks assignment details even when the course marks both activities complet
     submissionStatus:cmid===11?'Submitted for grading':'Not submitted',dueDate:'2026-09-03T00:00:00+09:00',dueDateSource:'status',dueDateConfidence:'high'}));
   vi.spyOn(client,'getVideoAttendance').mockResolvedValue({mode:'unknown',items:[],warnings:[]});
   const range={from:'2026-09-01',to:'2026-09-07'};
-  expect((await client.getWeeklyTasks({...range,includeCompleted:true})).assignments).toMatchObject([
+  expect((await client.getWeeklyTasks(range)).assignments).toMatchObject([
     {cmid:12,classification:'actionable'},{cmid:11,classification:'completed',dueDateSource:'status'},
   ]);
-  expect((await client.getWeeklyTasks(range)).assignments).toMatchObject([{cmid:12,classification:'actionable'}]);
+  expect((await client.getWeeklyTasks({...range,includeCompleted:false})).assignments).toMatchObject([{cmid:12,classification:'actionable'}]);
   expect(spy.assignment).toHaveBeenCalledWith(11);
   expect(spy.assignment).toHaveBeenCalledWith(12);
 });

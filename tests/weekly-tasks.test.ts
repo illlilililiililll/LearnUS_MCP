@@ -9,7 +9,7 @@ it('delegates once and preserves actionability, partial warnings, and all summar
   const result:LearnUsOverview={range:{from:'2026-09-07',to:'2026-09-13'},assignments:[{cmid:1,courseId:7,url:'https://ys.learnus.org/mod/assign/view.php?id=1',classification:'completed'},{cmid:2,courseId:7,url:'https://ys.learnus.org/mod/assign/view.php?id=2',classification:'actionable'}],resources:[{cmid:3,courseId:7,completionState:'complete',classification:'completed'},{cmid:4,courseId:7,completionState:'unknown',classification:'unknown'}],learning:{actionable:[],completed:[],unknown:[]},notifications:[{text:'New file uploaded'}],sectionSemantics:{announcements:'informational',notifications:'informational',upcoming:'schedule_not_completion'},warnings:['LEARNING_UNAVAILABLE']};
   const overview=vi.spyOn(client,'getOverview').mockResolvedValue(result);
   expect(await client.getWeeklyTasks({courseId:'7',from:'2026-09-07',to:'2026-09-13'})).toBe(result);
-  expect(overview).toHaveBeenCalledExactlyOnceWith({courseId:7,from:'2026-09-07',to:'2026-09-13',includeLearning:true},true,false);
+  expect(overview).toHaveBeenCalledExactlyOnceWith({courseId:7,from:'2026-09-07',to:'2026-09-13',includeLearning:true},true,true);
 });
 
 it('uses the Seoul calendar date through today plus 14 days and preserves explicit endpoints',async()=>{
@@ -34,6 +34,7 @@ it('includes recent overdue work and the OOP final on day 14, and identifies exa
     [finalProject]:'2026-12-16T23:00:00+09:00'};
   vi.spyOn(client,'listActivities').mockResolvedValue({courseName:'객체지향프로그래밍',activities:[
     ...[1,96,97,98,99,...ids,finalProject,undated].map(id=>({id,type:'assign' as const})),
+    {id:199,type:'unknown',module:'resource',completionState:'complete'},
     ...Array.from({length:12},(_,index)=>({id:200+index,type:'unknown' as const,module:'resource'})),
     {id:4521653,type:'quiz',name:'Week 15',state:'not_yet_available',availableFrom:'2026-12-07T00:00:00+09:00'},
   ]});
@@ -50,7 +51,7 @@ it('includes recent overdue work and the OOP final on day 14, and identifies exa
     {...video,videoId:'22',state:'unknown',attendanceTarget:'unknown'},
   ]});
   try{
-    const result=await client.getWeeklyTasks({courseId:'7'});
+    const result=await client.getWeeklyTasks({courseId:'7',includeCompleted:false});
     expect(result.range).toEqual({from:'2026-12-02',to:'2026-12-16'});
     expect(result.truncated).toBe(true);
     expect(result.truncatedSections).toEqual([
@@ -61,11 +62,14 @@ it('includes recent overdue work and the OOP final on day 14, and identifies exa
     expect(result.undatedAssignments).toMatchObject([{cmid:undated,classification:'actionable',courseName:'객체지향프로그래밍'}]);
     expect(result.warnings).toContain('ASSIGNMENT_DATE_UNRECOGNIZED');
     expect(result.warningDetails).toEqual([{code:'ASSIGNMENT_DATE_UNRECOGNIZED',cmid:undated,courseId:7,reason:'missing_due_date'}]);
-    expect((await client.getWeeklyTasks({courseId:'7',from:'2026-12-02',to:'2026-12-16'})).assignments?.map(item=>item.cmid))
+    expect((await client.getWeeklyTasks({courseId:'7',from:'2026-12-02',to:'2026-12-16',includeCompleted:false})).assignments?.map(item=>item.cmid))
       .toEqual([...ids,finalProject]);
     expect(result.scheduledActivities).toMatchObject([{cmid:4521652,courseName:'객체지향프로그래밍'},{cmid:4521653,courseName:'객체지향프로그래밍'}]);
     expect(result.learning?.completed).toBeUndefined();
-    expect((await client.getWeeklyTasks({courseId:'7',includeCompleted:true})).learning?.completed).toMatchObject([{videoId:'21'}]);
+    expect(result.resources?.some(item=>item.cmid===199)).toBe(false);
+    const defaults=await client.getWeeklyTasks({courseId:'7'});
+    expect(defaults.resources?.[0]).toMatchObject({cmid:199,classification:'completed'});
+    expect(defaults.learning?.completed).toMatchObject([{videoId:'21'}]);
     const named=[...result.assignments??[],...Object.values(result.learning??{}).flat()];
     expect(named.every(item=>item.courseName==='객체지향프로그래밍')).toBe(true);
   }finally{clock.mockRestore();}
