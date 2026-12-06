@@ -1,7 +1,7 @@
-import type { BrowserContext } from 'playwright';
+import type { DataContext } from '../auth/FetchSession.js';
 import { load } from 'cheerio';
 import { ORIGIN } from '../parser/dashboard.js';
-import { LearnUsError } from '../errors.js';
+import { httpFailure, LearnUsError } from '../errors.js';
 import { learnusId } from '../models/Announcement.js';
 import { record } from './MoodleAjaxClient.js';
 import { getText, type HttpTextResponse } from './HttpText.js';
@@ -10,7 +10,7 @@ import { learnUsUrl } from '../normalize.js';
 async function readResponse(response: HttpTextResponse): Promise<string> {
     assertActiveSession(response.status,response.url,response.text);
     const text = response.text;
-    if (!response.ok || !learnUsUrl(response.url)) throw new LearnUsError('ENDPOINT_UNAVAILABLE');
+    if (!response.ok || !learnUsUrl(response.url)) throw httpFailure('ENDPOINT_UNAVAILABLE',response.status,response.retryAfter);
     return text;
 }
 function id(value: string) {
@@ -18,7 +18,7 @@ function id(value: string) {
   return value;
 }
 export class CoursemosClient {
-  async getCompletionHtml(context:BrowserContext,courseId:string,reportUrl?:string) {
+  async getCompletionHtml(context:DataContext,courseId:string,reportUrl?:string) {
     const response=await getText(context,reportUrl??`${ORIGIN}/report/ubcompletion/progress.php?id=${id(courseId)}`);
     return {html:await readResponse(response),url:response.url};
   }
@@ -33,6 +33,8 @@ export class CoursemosClient {
       if(!owners.length||owners.some(owner=>owner!==courseId)||
         [...params].some(([key,value])=>params.getAll(key).length>1||
           (key==='lang'?!/^(?:ko|en)$/.test(value):!['id','courseid','course','userid','user','group','page'].includes(key)||!/^\d+$/.test(value))))return;
+      if(destination.searchParams.get('lang')==='ko')destination.searchParams.delete('lang');
+      destination.searchParams.sort();
       links.add(destination.href);
     };
     $('a[href],iframe[src],[data-src],[data-url],[data-href],option[value]').each((_,node)=>{
@@ -48,20 +50,22 @@ export class CoursemosClient {
   defaultCompletionReportLinks(courseId:string):string[] {
     return ['user_progress_a.php','user_progress.php'].map(page=>`${ORIGIN}/report/ubcompletion/${page}?id=${id(courseId)}`);
   }
-  async getCourseHtml(context: BrowserContext, courseId: string): Promise<string> {
-    return readResponse(await getText(context,`${ORIGIN}/course/view.php?id=${id(courseId)}`));
+  async getCourseResponse(context: DataContext, courseId: string): Promise<HttpTextResponse> {
+    const response=await getText(context,`${ORIGIN}/course/view.php?id=${id(courseId)}`);
+    await readResponse(response);
+    return response;
   }
-  async getQuizView(context: BrowserContext, quizId: string): Promise<string> {
+  async getQuizView(context: DataContext, quizId: string): Promise<string> {
     return readResponse(await getText(context,ORIGIN+'/mod/quiz/view.php?id='+id(quizId)));
   }
-  async getBoard(context: BrowserContext, moduleId: string, page = 0): Promise<string> {
+  async getBoard(context: DataContext, moduleId: string, page = 0): Promise<string> {
     if (!Number.isSafeInteger(page) || page < 0) throw new LearnUsError('PARSE_ERROR');
     return readResponse(await getText(context,`${ORIGIN}/mod/ubboard/view.php?id=${id(moduleId)}${page ? `&page=${page}` : ''}`));
   }
-  async getArticle(context: BrowserContext, moduleId: string, articleId: string): Promise<string> {
+  async getArticle(context: DataContext, moduleId: string, articleId: string): Promise<string> {
     return readResponse(await getText(context,`${ORIGIN}/mod/ubboard/article.php?id=${id(moduleId)}&bwid=${id(articleId)}`));
   }
-  async getNotificationHtml(context: BrowserContext, sesskey: string | undefined): Promise<string | undefined> {
+  async getNotificationHtml(context: DataContext, sesskey: string | undefined): Promise<string | undefined> {
     if (!sesskey) throw new LearnUsError('SESSION_EXPIRED');
     // This class has no generic action method: state-changing notification actions cannot be selected.
     const response = await context.request.post(`${ORIGIN}/theme/coursemosv2/action.php`,{
@@ -70,6 +74,7 @@ export class CoursemosClient {
     });
     try {
     assertActiveSession(response.status(),response.url());
+      if(response.status()===429||response.status()>=500)throw httpFailure('ENDPOINT_UNAVAILABLE',response.status(),response.headers?.()['retry-after']);
     const text=await response.text();
     assertActiveSession(response.status(),response.url(),text);
     if (/^\s*</.test(text)) return readResponse({status:response.status(),url:response.url(),ok:response.ok(),text});

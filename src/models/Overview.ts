@@ -9,10 +9,13 @@ import { learnusId } from './Announcement.js';
 export const weeklyTasksInput=z.object({
   courseId:learnusId.describe('Exact Moodle course ID returned by a LearnUs course Tool. Omit for all current courses.').optional(),
   from:upcomingInput.shape.from.optional(),to:upcomingInput.shape.to.optional(),
+  includeCompleted:z.boolean().default(true).describe('Include completed assignments, resources, and videos by default. Set to false to omit them.'),
+  refresh:z.boolean().optional().describe('Read fresh LearnUs data.'),
 });
 export type WeeklyTasksInput=z.input<typeof weeklyTasksInput>;
 
 export const overviewInput=z.object({
+  refresh:z.boolean().optional().describe('Read fresh LearnUs data.'),
   courseId:z.number().int().positive().describe('Exact Moodle course ID returned by a LearnUs course Tool. Omit for all current courses.').optional(),
   includeLearning:z.boolean().default(false).describe('Include course video learning, attendance, and opening times for scheduled videos and quizzes.'),
   from:upcomingInput.shape.from.optional(),to:upcomingInput.shape.to.optional(),
@@ -41,7 +44,9 @@ export interface AssignmentDateWarning {
   reason:'missing_due_date'|'unconfirmed_due_date'|'detail_unavailable';
 }
 export interface LearnUsOverview {
-  learning?:{actionable:import('./Learning.js').VideoLearningStatus[];completed:import('./Learning.js').VideoLearningStatus[];unknown:import('./Learning.js').VideoLearningStatus[]};
+  cachedAt?:string;
+  stale?:boolean;
+  learning?:{actionable:import('./Learning.js').VideoLearningStatus[];completed?:import('./Learning.js').VideoLearningStatus[];unknown:import('./Learning.js').VideoLearningStatus[]};
   resources?:{cmid:number;courseId:number;completionState?:import('../parser/completion.js').CompletionState;classification:'actionable'|'informational'|'completed'|'unknown'}[];
   sectionSemantics?:{announcements:'informational';notifications:'informational';upcoming:'schedule_not_completion'};
   range:{from:string;to:string};courses?:Course[];upcoming?:CalendarEvent[];

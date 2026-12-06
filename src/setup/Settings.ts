@@ -13,6 +13,7 @@ export const settingsSchema=z.object({
   defaultPlaybackMode:z.enum(['visible','headless']).describe('Default video playback mode.'),
   defaultPlaybackSpeed:z.union([z.literal(1),z.literal(2)]).describe('Default requested video playback speed.'),
   autoReloginEnabled:z.boolean().describe('Whether to automatically restore expired LearnUs sessions.'),
+  loginMode:z.enum(['auto','http','browser']).describe('LearnUs login method. Auto tries HTTP and falls back for an unsupported SSO page.'),
   language:z.literal('ko').describe('LearnUs interface language.'),
   cacheTtlSeconds:z.number().int().min(0).max(86400).nullable().describe('Cache lifespan in seconds. Zero disables it. Null restores per-tool defaults.'),
   browserExecutablePath:z.string().min(1).refine(path.isAbsolute).nullable().describe('Absolute path to the user-selected Chromium executable. Null restores the bundled browser.'),
@@ -27,7 +28,7 @@ const envKeys:Record<Key,readonly [string,...string[]]>={
   defaultLookupDays:['LEARNUS_LOOKUP_DAYS','LEARNUS_DEFAULT_LOOKUP_DAYS'],
   defaultPlaybackMode:['LEARNUS_PLAYBACK_MODE','LEARNUS_DEFAULT_PLAYBACK_MODE'],
   defaultPlaybackSpeed:['LEARNUS_PLAYBACK_SPEED','LEARNUS_DEFAULT_PLAYBACK_SPEED'],
-  autoReloginEnabled:['LEARNUS_AUTO_RELOGIN','LEARNUS_AUTO_RELOGIN_ENABLED'],
+  autoReloginEnabled:['LEARNUS_AUTO_RELOGIN','LEARNUS_AUTO_RELOGIN_ENABLED'],loginMode:['LEARNUS_LOGIN_MODE'],
   language:['LEARNUS_LANGUAGE'],cacheTtlSeconds:['LEARNUS_CACHE_TTL_SECONDS'],
   browserExecutablePath:['LEARNUS_BROWSER_PATH','LEARNUS_BROWSER_EXECUTABLE_PATH'],
 };
@@ -39,7 +40,7 @@ const numberKeys:Key[]=['defaultLookupDays','defaultPlaybackSpeed','cacheTtlSeco
 const template=async()=>(await readFile(new URL('../../.env.example',import.meta.url),'utf8')).replace(/\r\n/g,'\n');
 export const defaultSettings:Settings={
   downloadRoot:path.join(documentsFolder(),'LearnUS'),folderStructure:'semester/course',
-  defaultLookupDays:14,defaultPlaybackMode:'visible',defaultPlaybackSpeed:1,autoReloginEnabled:true,
+  defaultLookupDays:14,defaultPlaybackMode:'visible',defaultPlaybackSpeed:1,autoReloginEnabled:true,loginMode:'auto',
   language:'ko',cacheTtlSeconds:null,browserExecutablePath:null,
 };
 

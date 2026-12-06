@@ -4,23 +4,24 @@ import type { DataRequestCoordinator } from './DataRequestCoordinator.js';
 export class MemoryCache {
   private values = new Map<string,{storedAt:number;value:unknown}>();
   private flights = new Map<string,Promise<unknown>>();
-  constructor(private readonly options:{metrics?:DataRequestCoordinator;generation?:()=>number;enabled?:boolean;now?:()=>number;ttl?:()=>number|undefined}={}){}
-  clear():void{this.values.clear();}
+  constructor(private readonly options:{metrics?:DataRequestCoordinator;generation?:()=>number;scope?:()=>string|undefined;enabled?:boolean;now?:()=>number;ttl?:()=>number|undefined;refresh?:()=>boolean}={}){}
+  private scope(key:string){return `${this.options.scope?.()??''}:${this.options.generation?.()??0}:${key}`;}
+  clear():void{this.values.clear();this.flights.clear();}
   invalidate(key:string):void {
-    const scoped=`${this.options.generation?.()??0}:${key}`;
+    const scoped=this.scope(key);
     this.values.delete(scoped);
     this.flights.delete(scoped);
   }
   async get<T>(key:string, ttl:number, refresh:boolean, load:()=>Promise<T>,cacheIf:(value:T)=>boolean=()=>true):Promise<T> {
-    const lifetime=this.options.ttl?.()??ttl;
+    const lifetime=Math.min(this.options.ttl?.()??ttl,ttl,86400000);
     if(this.options.enabled===false||lifetime===0)return load();
-    const generation=this.options.generation?.()??0,scoped=`${generation}:${key}`,now=this.options.now??Date.now;
+    const scoped=this.scope(key),now=this.options.now??Date.now;
     const flight = this.flights.get(scoped); if (flight){this.options.metrics?.coalesced();return structuredClone(await flight) as T;}
     const cached = this.values.get(scoped);
-    if (!refresh && cached && cached.storedAt+lifetime > now()){this.options.metrics?.cacheHit();return structuredClone(cached.value) as T;}
+    if (!refresh && !this.options.refresh?.() && cached && cached.storedAt+lifetime > now()){this.options.metrics?.cacheHit(key);return structuredClone(cached.value) as T;}
     this.options.metrics?.cacheMiss();
     const promise = load().then(value=>{
-      if(this.flights.get(scoped)===promise&&cacheIf(value)&&(this.options.generation?.()??0)===generation)
+      if(this.flights.get(scoped)===promise&&cacheIf(value)&&this.scope(key)===scoped)
         this.values.set(scoped,{storedAt:now(),value:structuredClone(value)});
       return value;
     });

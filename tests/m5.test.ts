@@ -65,7 +65,7 @@ function harness(getBody:(url:string)=>string,status=200) {
   const response = (url:string,body:string) => ({url:()=>url,status:()=>status,ok:()=>status<400,text:async()=>body,dispose:vi.fn()});
   const get = vi.fn(async(url:string)=>response(url,getBody(url)));
   const post = vi.fn(async(url:string)=>response(url,JSON.stringify({code:'100',html:fixture('notifications')})));
-  vi.spyOn(auth.session,'getContext').mockResolvedValue({request:{get,post}} as never);
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:{get,post}} as never);
   return {client:new LearnUsClient(auth),auth,ensure,get,post};
 }
 const course = '<script>M.cfg={sesskey:"synthetic"}</script><a href="/login/logout.php">Logout</a><div class="course-content"><section class="course-article"><header class="course-article-header"><h5>과목공지</h5></header><div class="actions"><a href="/mod/ubboard/view.php?id=11">More</a></div><div class="course-article-body"><div class="article-list"></div></div></section><li class="activity modtype_ubboard" id="module-99"><a href="/mod/ubboard/view.php?id=99">Q and A</a></li></div>';

@@ -1,5 +1,5 @@
-import type { BrowserContext } from 'playwright';
-import { LearnUsError } from '../errors.js';
+import type { DataContext } from '../auth/FetchSession.js';
+import { httpFailure, LearnUsError } from '../errors.js';
 import { ORIGIN } from '../parser/dashboard.js';
 import { assertActiveSession, isSessionErrorCode } from '../parser/session.js';
 
@@ -15,7 +15,7 @@ export const record = (value: unknown): Record<string, unknown> =>
 
 export class MoodleAjaxClient {
   // Deliberately expose only this read-only API, not arbitrary Moodle methods.
-  async getActionEventsByTimesort(context: BrowserContext, sesskey: string | undefined, args: ActionEventsArgs): Promise<unknown[]> {
+  async getActionEventsByTimesort(context: DataContext, sesskey: string | undefined, args: ActionEventsArgs): Promise<unknown[]> {
     if (!sesskey) throw new LearnUsError('SESSION_EXPIRED');
     const method = 'core_calendar_get_action_events_by_timesort';
     const query = new URLSearchParams({sesskey, info:method});
@@ -25,6 +25,7 @@ export class MoodleAjaxClient {
     });
     try {
       assertActiveSession(response.status(),response.url());
+      if(response.status()===429||response.status()>=500)throw httpFailure('NETWORK_ERROR',response.status(),response.headers?.()['retry-after']);
       const text = await response.text();
       assertActiveSession(response.status(),response.url(),text);
       let payload: unknown;

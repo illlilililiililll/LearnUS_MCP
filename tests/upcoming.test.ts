@@ -18,7 +18,7 @@ function harness(pages: unknown[], statuses: number[] = []) {
     return {ok:() => status < 400,status:() => status,url:() => 'https://ys.learnus.org/lib/ajax/service.php',
       text:async () => JSON.stringify(pages[i]),dispose:disposals[i]};
   });
-  vi.spyOn(auth.session,'getContext').mockResolvedValue({request:{post}} as never);
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:{post}} as never);
   return {client:new LearnUsClient(auth),post,ensure,disposals};
 }
 const page = (events: unknown[]) => [{error:false,data:{events}}];

@@ -36,6 +36,7 @@ async function assignmentHarness(options:{draft?:boolean;picker?:boolean;foreign
   });
   vi.spyOn(auth,'ensureAuthenticated').mockImplementation(async generation=>{if(generation!==undefined)await renew();});
   vi.spyOn(auth.session,'getContext').mockResolvedValue(context);
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:context.request} as never);
   const posts:{action:string;body:string}[]=[];
   let state='new';
   let armed=false,expired=false;
@@ -223,6 +224,7 @@ async function editableSubmission(options:{locked?:boolean;foreignOwner?:boolean
   const context=await browser.newContext(),auth=new PlaywrightAuthManager({getCredentials:vi.fn()});
   vi.spyOn(auth,'ensureAuthenticated').mockResolvedValue();
   vi.spyOn(auth.session,'getContext').mockResolvedValue(context);
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:context.request} as never);
   const originalText='기존 제출 본문';
   let onlineText=originalText;
   let submitted=true,files=new Map([['old.txt','previous contents'],['keep.txt','keep this']]);
@@ -357,6 +359,7 @@ it.each([2,1] as const)('plays the actual video at %sx using available controls 
   });
   vi.spyOn(auth.session,'openPlaybackContext').mockResolvedValue(context);
   vi.spyOn(auth.session,'getContext').mockResolvedValue(context);
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:context.request} as never);
   const client=new LearnUsClient(auth);
   const course=parseCourseContext('<div class="course-content" data-semester="2026-2"><div class="activity modtype_vod" id="module-11"><span class="instancename">테스트 영상</span></div></div>','7');
   vi.spyOn(client,'courseContext').mockResolvedValue(course);
@@ -425,6 +428,7 @@ it('finishes real headless playback, closes its pages and reads attendance indep
   vi.spyOn(auth,'ensureAuthenticated').mockResolvedValue();
   const open=vi.spyOn(auth.session,'openPlaybackContext').mockResolvedValue(context);
   vi.spyOn(auth.session,'getContext').mockResolvedValue(context);
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:context.request} as never);
   const client=new LearnUsClient(auth);
   const course=parseCourseContext(
     '<div class="course-content"><li class="activity modtype_vod" id="module-11"><span class="instancename">영상</span>'+

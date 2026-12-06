@@ -53,12 +53,19 @@ it('does not call disabled sources and supplies the current Korea week by defaul
   expect((Date.parse(result.range.to)-Date.parse(result.range.from))/86400000).toBe(6);
   expect(spy.courses).not.toHaveBeenCalled();expect(spy.upcoming).not.toHaveBeenCalled();expect(spy.announcements).not.toHaveBeenCalled();expect(spy.notifications).not.toHaveBeenCalled();
 });
-it('bounds course activity concurrency to three',async()=>{
-  const client=harness(),spy=sources(client),courses=Array.from({length:7},(_,index)=>({id:index+1,url:`https://ys.learnus.org/course/view.php?id=${index+1}`}));
-  spy.courses.mockResolvedValue({courses,warnings:[]});let active=0,peak=0;
-  spy.activities.mockImplementation(async()=>{active++;peak=Math.max(peak,active);await new Promise(resolve=>setTimeout(resolve,5));active--;return {activities:[]};});
+it('bounds course reads by the shared request queue',async()=>{
+  const auth=new PlaywrightAuthManager({getCredentials:vi.fn()}),client=new LearnUsClient(auth,{maxConcurrentRequests:2});
+  const courses=Array.from({length:7},(_,index)=>({id:index+1,url:`https://ys.learnus.org/course/view.php?id=${index+1}`}));
+  vi.spyOn(client,'listCourses').mockResolvedValue({courses,warnings:[]});
+  vi.spyOn(auth,'ensureAuthenticated').mockResolvedValue();
+  const get=vi.fn(async(url:string)=>{
+    await new Promise(resolve=>setTimeout(resolve,5));
+    return {url:()=>url,ok:()=>true,status:()=>200,text:async()=>'<main class="course-content"></main>',dispose:vi.fn()};
+  });
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:{get}} as never);
   await client.getOverview({from:'2026-09-01',to:'2026-09-07',includeUpcoming:false,includeAnnouncements:false});
-  expect(peak).toBe(3);expect(spy.activities).toHaveBeenCalledTimes(7);
+  expect(client.performanceMetrics().peakConcurrentRequests).toBe(2);
+  expect(get).toHaveBeenCalledTimes(7);
 });
 it('shares dashboard and course GETs across aggregate sources',async()=>{
   const auth=new PlaywrightAuthManager({getCredentials:vi.fn()}),client=new LearnUsClient(auth),marker='<script>M.cfg={sesskey:"synthetic"}</script><a href="/login/logout.php">Logout</a>';
@@ -70,8 +77,25 @@ it('shares dashboard and course GETs across aggregate sources',async()=>{
     if(parsed.pathname==='/course/view.php')body+=`<li class="activity modtype_assign" id="module-11"><a href="/mod/assign/view.php?id=11">Synthetic assignment</a></li><section class="course-article"><header class="course-article-header"><h5>Announcements</h5></header><div class="article-list-item"><a href="/mod/ubboard/article.php?id=10&amp;bwid=21"><span class="article-subLine article-subject">Synthetic notice</span></a><span class="article-date">2026-09-04</span></div></section>`;
     return {url:()=>url,status:()=>200,ok:()=>true,text:async()=>body,dispose:vi.fn()};
   });
-  vi.spyOn(auth.session,'getContext').mockResolvedValue({request:{get}} as never);
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:{get}} as never);
   await client.getOverview({from:'2026-09-01',to:'2026-09-07',maxItemsPerSection:1});
   const paths=get.mock.calls.map(([url])=>new URL(url).pathname);
   expect(paths.filter(path=>path==='/')).toHaveLength(1);expect(paths.filter(path=>path==='/course/view.php')).toHaveLength(1);expect(paths.filter(path=>path==='/mod/assign/view.php')).toHaveLength(1);
+});
+
+it('checks assignment details even when the course marks both activities complete',async()=>{
+  const client=harness(),spy=sources(client);
+  spy.activities.mockResolvedValue({activities:[
+    {id:11,type:'assign',completionState:'complete'},{id:12,type:'assign',completionState:'complete'},
+  ]});
+  spy.assignment.mockImplementation(async cmid=>({cmid,url:'https://ys.learnus.org/mod/assign/view.php?id='+cmid,extraFields:[],warnings:[],
+    submissionStatus:cmid===11?'Submitted for grading':'Not submitted',dueDate:'2026-09-03T00:00:00+09:00',dueDateSource:'status',dueDateConfidence:'high'}));
+  vi.spyOn(client,'getVideoAttendance').mockResolvedValue({mode:'unknown',items:[],warnings:[]});
+  const range={from:'2026-09-01',to:'2026-09-07'};
+  expect((await client.getWeeklyTasks(range)).assignments).toMatchObject([
+    {cmid:12,classification:'actionable'},{cmid:11,classification:'completed',dueDateSource:'status'},
+  ]);
+  expect((await client.getWeeklyTasks({...range,includeCompleted:false})).assignments).toMatchObject([{cmid:12,classification:'actionable'}]);
+  expect(spy.assignment).toHaveBeenCalledWith(11);
+  expect(spy.assignment).toHaveBeenCalledWith(12);
 });

@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $minimum = [version]'22.19.0'
-$version = '0.2.0'
+$version = '0.2.1'
 $agree = $false
 $dryRun = $false
 $bundle = $null

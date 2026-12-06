@@ -1,21 +1,18 @@
-import type { APIRequestContext, BrowserContext } from 'playwright';
-import { learnUsLocale } from '../normalize.js';
+import type { DataContext } from '../auth/FetchSession.js';
+import { LearnUsError } from '../errors.js';
 
-export interface HttpTextResponse {status:number;ok:boolean;url:string;text:string}
+export interface HttpTextResponse {status:number;ok:boolean;url:string;text:string;retryAfter?:string}
 
-async function read(request:APIRequestContext,url:string):Promise<HttpTextResponse>{
-  const response=await request.get(url,{timeout:30000});
-  try{return {status:response.status(),ok:response.ok(),url:response.url(),text:await response.text()};}
-  finally{await response.dispose();}
-}
-
-export async function getText(context:BrowserContext,url:string):Promise<HttpTextResponse>{
-  try{return await read(context.request,url);}
-  catch{
-    const browser=context.browser();
-    if(!browser)throw new Error('REQUEST_CONTEXT_UNAVAILABLE');
-    const fallback=await browser.newContext({...learnUsLocale,storageState:await context.storageState()});
-    try{return await read(fallback.request,url);}
-    finally{await fallback.close();}
+export async function getText(context:DataContext,url:string):Promise<HttpTextResponse>{
+  const read=()=>context.request.get(url,{timeout:30000});
+  const response=await read().catch(error=>{
+    if(error instanceof LearnUsError&&error.code!=='NETWORK_ERROR')throw error;
+    return read();
+  });
+  try{
+    const headers=response.headers?.();
+    return {status:response.status(),ok:response.ok(),url:response.url(),text:await response.text(),
+      ...(headers?.['retry-after']?{retryAfter:headers['retry-after']}:{})};
   }
+  finally{await response.dispose();}
 }

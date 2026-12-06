@@ -40,6 +40,11 @@ export function extractSesskey(html: string): string | undefined {
   const value=moodleConfig(html,'sesskey');
   return typeof value==='string'&&value?value:load(html)('input[name="sesskey"]').first().attr('value');
 }
+export function responseLanguage(html:string,header?:string):string|undefined {
+  const opening=html.match(/<html\b[^>]*>/i)?.[0];
+  const language=opening?.match(/\slang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+  return (language?.[1]??language?.[2]??language?.[3]??header)?.trim().split(/[-_,]/,1)[0].toLowerCase()||undefined;
+}
 export function extractOwnUserId(html:string):string|undefined {
   const configured=String(moodleConfig(html,'userid')??'');
   if(/^[1-9]\d*$/.test(configured))return configured;

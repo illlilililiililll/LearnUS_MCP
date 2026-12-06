@@ -5,7 +5,39 @@ import { parseCourse } from '../src/parser/course.js';
 import { parseAssignment } from '../src/parser/assignment.js';
 import { parseAnnouncement } from '../src/parser/announcement.js';
 import { parseNotifications } from '../src/parser/notification.js';
-const path = '_research/ys.learnus.org.har';
+import { FetchSession, SSO_ORIGIN } from '../src/auth/FetchSession.js';
+import { HttpAuthManager } from '../src/auth/HttpAuthManager.js';
+import { ORIGIN } from '../src/normalize.js';
+const path = process.env.LEARNUS_RESEARCH_HAR??'_research/ys.learnus.org.har';
+it.skipIf(!existsSync(path))('submits form-owned controls from the recorded malformed SSO document',async()=>{
+  const har=JSON.parse(readFileSync(path,'utf8'));
+  const capture=har.log.entries.find((entry:{request:{url:string;method:string}})=>
+    entry.request.method==='POST'&&new URL(entry.request.url).pathname==='/sso/PmSSOService')?.response.content;
+  if(typeof capture?.text!=='string')throw new Error('SSO_CAPTURE_MISSING');
+  const recorded=capture.encoding==='base64'?Buffer.from(capture.text,'base64').toString('utf8'):capture.text;
+  expect(/id=botCheck"/.test(recorded)).toBe(true);
+  expect([...recorded.matchAll(/<form\b/gi)].length).toBeGreaterThan(1);
+  expect([...recorded.matchAll(/<\/form\s*>/gi)].length).toBeGreaterThan(1);
+  let matched=false;
+  const session=new FetchSession(async(input,init)=>{
+    switch(new URL(String(input)).pathname){
+      case '/passni/sso/spLogin2.php':
+        return new Response(`<form name="frmSSO" method="post" action="${SSO_ORIGIN}/sso/PmSSOService"><input name="app_id" value="fixture"><input name="S1" value="fixture"></form>`);
+      case '/sso/PmSSOService':return new Response(recorded,{headers:{'content-type':'text/html'}});
+      case '/sso/PmSSOAuthService':{
+        const fields=new URLSearchParams(String(init?.body??''));
+        matched=['app_id','retUrl','baseUrl','loginType','E2','E3','E4','captcha_yn','loginPasswd'].every(name=>fields.has(name))&&
+          fields.getAll('loginId').length===2&&/^[a-f0-9]+$/i.test(fields.get('E2')??'')&&fields.get('captcha_yn')==='N';
+        return new Response(null,{status:303,headers:{location:ORIGIN+'/'}});
+      }
+      case '/':return new Response('<script>M.cfg={sesskey:"fixture"}</script><a href="/login/logout.php">Logout</a>');
+      default:throw new Error('UNEXPECTED_CAPTURE_STEP');
+    }
+  });
+  await new HttpAuthManager(session).login({id:'fixture-id',password:'fixture-password'});
+  expect(matched).toBe(true);
+});
+
 it.skipIf(!existsSync(path))('validates recorded course, assignment, announcement and notification HTML without exposing source values', () => {
   try {
     const har = JSON.parse(readFileSync(path,'utf8'));

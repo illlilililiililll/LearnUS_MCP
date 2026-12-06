@@ -3,6 +3,7 @@ import { DataRequestCoordinator, maxConcurrentRequests, requestIdentity } from '
 import { MemoryCache } from '../src/client/MemoryCache.js';
 import { LearnUsClient } from '../src/client/LearnUsClient.js';
 import { PlaywrightAuthManager } from '../src/auth/PlaywrightAuthManager.js';
+import { httpFailure } from '../src/errors.js';
 
 const input=(id=1,generation=1)=>({method:'GET',url:`https://ys.learnus.org/course/view.php?id=${id}`,generation,category:'page' as const});
 
@@ -45,17 +46,51 @@ it('canonicalizes request identity without session secrets',()=>{
 });
 
 it('validates the concurrency setting',()=>{
-  expect(maxConcurrentRequests(undefined)).toBe(4);expect(maxConcurrentRequests('4')).toBe(4);
-  for(const value of ['0','33','4.5','invalid'])expect(maxConcurrentRequests(value)).toBe(4);
+  expect(maxConcurrentRequests(undefined)).toBe(6);expect(maxConcurrentRequests('4')).toBe(4);
+  for(const value of ['0','33','4.5','invalid'])expect(maxConcurrentRequests(value)).toBe(6);
+});
+
+it('starts urgent requests ahead of ordinary and background work already waiting',async()=>{
+  const queue=new DataRequestCoordinator(1),order:string[]=[];
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const blockers=queue.run(input(),()=>gate);
+  const job=(label:string)=>async()=>{order.push(label);};
+  const background=queue.tool('cache_revalidation',()=>queue.run(input(2),job('background')),true);
+  const standard=queue.run(input(3),job('standard'));
+  const calendar=queue.run({...input(4),category:'calendar'},job('calendar'));
+  const assignment=queue.prioritize(()=>queue.run(input(5),job('assignment')));
+  release();
+  await Promise.all([blockers,background,standard,calendar,assignment]);
+  expect(order).toEqual(['calendar','assignment','standard','background']);
+});
+
+it('honors Retry-After and increases the reduced concurrency after successful responses',async()=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout','performance']});
+  try{
+    const queue=new DataRequestCoordinator(6);
+    await expect(queue.run(input(),async()=>{throw httpFailure('NETWORK_ERROR',429,'1');})).rejects.toMatchObject({httpStatus:429});
+    expect(queue.snapshot()).toMatchObject({concurrencyLimit:3,throttledResponses:1});
+    const request=vi.fn(async()=>{await new Promise(resolve=>setTimeout(resolve,20));});
+    const jobs=Array.from({length:8},(_,index)=>queue.run(input(index+2),request));
+    await vi.advanceTimersByTimeAsync(900);
+    expect(request).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(request).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(100);
+    await Promise.all(jobs);
+    expect(queue.snapshot()).toMatchObject({concurrencyLimit:4,peakConcurrentRequests:3,networkRequestsCompleted:8});
+  }finally{vi.useRealTimers();}
 });
 
 it('applies normalized caching and coalescing through LearnUsClient',async()=>{
   const auth=new PlaywrightAuthManager({getCredentials:vi.fn()}),client=new LearnUsClient(auth);
   auth.session.sesskey='synthetic';vi.spyOn(auth,'ensureAuthenticated').mockResolvedValue();
-  const get=vi.fn(async(url:string)=>({url:()=>url,status:()=>200,ok:()=>true,text:async()=>'<main class="course-content"></main>',dispose:vi.fn()}));
-  vi.spyOn(auth.session,'getContext').mockResolvedValue({request:{get}} as never);
+  const get=vi.fn(async(url:string)=>({url:()=>url,status:()=>200,ok:()=>true,text:async()=>'<body class="loggedin"><script>M.cfg={sesskey:"fixture"}</script><main class="course-content"></main></body>',dispose:vi.fn()}));
+  vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:{get}} as never);
   await client.getCourse(1);await client.getCourse(1);
-  expect(client.performanceMetrics()).toMatchObject({networkRequestsStarted:1,cacheHits:1,cacheMisses:1});
+  expect(client.performanceMetrics()).toMatchObject({networkRequestsStarted:1,cacheHits:1,cacheMisses:1,
+    requestsByCategory:{page:1},requestsByPattern:{'GET /course/view.php':1},cacheHitsByKey:{course:1}});
   client.resetPerformanceMetrics();
   await Promise.all([client.getCourse(2),client.getCourse(2),client.getCourse(2)]);
   expect(client.performanceMetrics()).toMatchObject({networkRequestsStarted:1,coalescedRequests:2,cacheMisses:1});

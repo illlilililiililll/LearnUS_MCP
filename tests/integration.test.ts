@@ -4,6 +4,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { load } from 'cheerio';
 import { EnvironmentCredentialProvider } from '../src/auth/CredentialProvider.js';
 import { PlaywrightAuthManager } from '../src/auth/PlaywrightAuthManager.js';
+import { SessionManager } from '../src/auth/SessionManager.js';
 import { LearnUsClient } from '../src/client/LearnUsClient.js';
 import { createServer } from '../src/tools/index.js';
 import { authenticatedHtml } from '../src/parser/session.js';
@@ -21,7 +22,15 @@ it.skipIf(!enabled)('M2/M3/M4: real MCP sessions, assignments and upcoming API',
   let phase = 'setup', checkpoint = 'setup', credentialReads = 0, loginPosts = 0;
   const check = (ok: boolean, label: string) => { checkpoint = label; checkIntegration(ok,label); };
   const environment = new EnvironmentCredentialProvider();
-  const auth = new PlaywrightAuthManager({getCredentials:async () => { credentialReads++; return environment.getCredentials(); }});
+  let trackDashboard=false, dashboardReads=0;
+  const session=new SessionManager(undefined,async (input,init)=>{
+    const url=new URL(String(input));
+    if(url.pathname==='/sso/PmSSOAuthService'&&init?.method==='POST')loginPosts++;
+    if(trackDashboard&&url.origin===ORIGIN&&url.pathname==='/'&&!new Headers(init?.headers).has('accept'))dashboardReads++;
+    return fetch(input,init);
+  });
+  const auth = new PlaywrightAuthManager({getCredentials:async () => { credentialReads++; return environment.getCredentials(); }},
+    session,()=>true,()=> 'http',false);
   const server = createServer(new LearnUsClient(auth,{cacheEnabled:false}));
   const mcp = new Client({name:'learnus-integration',version:'1'});
   const [a,b] = InMemoryTransport.createLinkedPair();
@@ -41,53 +50,48 @@ it.skipIf(!enabled)('M2/M3/M4: real MCP sessions, assignments and upcoming API',
   };
   try {
     await server.connect(a); await mcp.connect(b);
-    const context = await auth.session.getContext();
-    context.on('request', request => {
-      const url = new URL(request.url());
-      if (url.origin === 'https://infra.yonsei.ac.kr' && url.pathname === '/sso/PmSSOAuthService' && request.method() === 'POST') loginPosts++;
-    });
     phase = 'initial_courses';
     const first = await courses();
     check(auth.session.generation === 1 && credentialReads === 1 && loginPosts === 1,'one_initial_login');
+    const firstContext=await session.getDataContext();
 
     phase = 'same_process_reuse';
     await courses();
     check(auth.session.generation === 1 && credentialReads === 1 && loginPosts === 1,'no_second_login');
-    check(await auth.session.getContext() === context,'same_context');
+    check(await session.getDataContext() === firstContext,'same_context');
 
     phase = 'expired_request_retry';
     const ensure = auth.ensureAuthenticated.bind(auth);
-    const get = context.request.get.bind(context.request);
-    let armed = true, afterExpiry = false, retryCalls = 0, httpReads = 0, expiredResponses = 0;
+    let armed = true, retryCalls = 0, expiredResponses = 0;
+    const expired=session.newDataSession();
+    const get=expired.request.get.bind(expired.request);
+    const getSpy=vi.spyOn(expired.request,'get').mockImplementation(async (...args)=>{
+      const response=await get(...args);
+      if(!authenticatedHtml(await response.text(),response.url()))expiredResponses++;
+      return response;
+    });
     // Expire *after* the successful preflight so the original HTTP request really fails.
     const ensureSpy = vi.spyOn(auth,'ensureAuthenticated').mockImplementation(async generation => {
       if (generation !== undefined) retryCalls++;
       await ensure(generation);
-      if (armed) { armed = false; await context.clearCookies(); afterExpiry = true; }
-    });
-    const getSpy = vi.spyOn(context.request,'get').mockImplementation(async (...args) => {
-      const response = await get(...args); // Real server response, never fabricated.
-      if (afterExpiry) {
-        httpReads++;
-        if (!authenticatedHtml(await response.text(), response.url())) expiredResponses++;
-      }
-      return response;
+      if (armed) { armed = false; session.useDataSession(expired); trackDashboard=true; }
     });
     try {
       await courses();
       check(retryCalls === 1 && expiredResponses === 1,'one_expired_response_one_retry');
-      // Expired original GET + post-login verification GET + retried original GET.
-      check(httpReads === 3,'exact_http_retry_budget');
+      // The expired dashboard request is retried once after SSO.
+      check(dashboardReads === 2,'exact_http_retry_budget');
       check(auth.session.generation === 2 && credentialReads === 2 && loginPosts === 2,'one_relogin');
-    } finally { ensureSpy.mockRestore(); getSpy.mockRestore(); }
+    } finally { ensureSpy.mockRestore(); getSpy.mockRestore(); trackDashboard=false; }
 
     phase = 'three_concurrent_requests';
-    await context.clearCookies();
-    // All three MCP calls share the same server/client/auth/context in this process.
+    session.useDataSession(session.newDataSession());
+    // All three MCP calls share the same server/client/auth in this process.
     const concurrent = await Promise.allSettled([courses(),courses(),courses()]);
     check(concurrent.every(r => r.status === 'fulfilled'),'all_three_succeeded');
     check(auth.session.generation === 3 && credentialReads === 3 && loginPosts === 3,'single_flight_one_login');
-    check(await auth.session.getContext() === context,'context_preserved_after_expiry');
+    const context=await session.getDataContext();
+    check(context!==firstContext,'new_authenticated_transport_after_expiry');
 
     phase = 'course_html_after_m2';
     const course = await call('learnus_get_course',{courseId:String(first[0].id)}) as {name?:string;activities:Activity[]};
@@ -133,7 +137,7 @@ it.skipIf(!enabled)('M2/M3/M4: real MCP sessions, assignments and upcoming API',
     check([assignment.submissionStatus,assignment.gradingStatus,assignment.dueDate].some(value => typeof value === 'string' && value.length > 0),'assignment_status_observed');
     check(assignment.warnings.length === 0,'assignment_status_parsed');
     check(auth.session.generation === 3 && credentialReads === 3 && loginPosts === 3,'assignment_reuses_session');
-    check(await auth.session.getContext() === context,'assignment_same_context');
+    check(await session.getDataContext() === context,'assignment_same_context');
 
     phase = 'm4_upcoming_api';
     const from = new Date(Date.now()-7*86400000).toISOString();
@@ -144,7 +148,7 @@ it.skipIf(!enabled)('M2/M3/M4: real MCP sessions, assignments and upcoming API',
     const postSpy = vi.spyOn(context.request,'post').mockImplementation(async (...args) => {
       const response = await realPost(...args);
       // Inspect in memory; never expose response contents, request args or URLs.
-      const payload: unknown = await response.json().catch(() => null);
+      const payload: unknown = await response.text().then(JSON.parse).catch(() => null);
       const envelope = record(Array.isArray(payload) ? payload[0] : payload);
       if (Array.isArray(record(envelope.data).events)) validApiPages++;
       if ((record(envelope.exception).errorcode ?? envelope.errorcode) === 'invalidsesskey') invalidKeySeen = true;
@@ -172,7 +176,7 @@ it.skipIf(!enabled)('M2/M3/M4: real MCP sessions, assignments and upcoming API',
         await call('learnus_upcoming',{from,to,limit:5});
         check(invalidKeySeen,'actual_invalidsesskey_response');
         check(retryCount === 1 && auth.session.generation === currentGeneration+1,'ajax_single_reauth_retry');
-        check(await auth.session.getContext() === context,'ajax_context_preserved');
+        check(await session.getDataContext() !== context,'ajax_authenticated_transport_replaced');
       } finally { ensureSpy.mockRestore(); }
     } finally { postSpy.mockRestore(); }
   } catch (error) {

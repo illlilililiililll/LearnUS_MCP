@@ -1,14 +1,17 @@
 import type { Page } from 'playwright';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import type { CredentialProvider } from './CredentialProvider.js';
+import type { CredentialProvider, Credentials } from './CredentialProvider.js';
 import { SessionManager } from './SessionManager.js';
 import { assertActiveSession, authenticatedHtml, extractSesskey } from '../parser/session.js';
 import { ORIGIN } from '../parser/dashboard.js';
-import { LearnUsError, safeCode, SubmissionError } from '../errors.js';
+import { LearnUsError, safeCode, SubmissionError, type ErrorCode } from '../errors.js';
 import { seoulTimestamp } from '../normalize.js';
+import { SSO_ORIGIN, trustedUrl } from './FetchSession.js';
+import { challengeControls, HttpAuthManager, type HttpLoginDiagnostic } from './HttpAuthManager.js';
+export type LoginMode='auto'|'http'|'browser';
 type LoginStage = 'starting' | 'sso_entry' | 'sso_login' | 'sso_result' | 'callback' | 'learnus' | 'other';
-type LoginReason = 'pending' | 'authenticated' | 'challenge' | 'dialog' | 'sso_rejected' | 'submit_not_sent' | 'redirect_timeout' | 'login_page_timeout' | 'unexpected_origin' | 'browser_error' | 'http_error' | 'network_error';
+type LoginReason = 'pending' | 'authenticated' | 'challenge' | 'dialog' | 'sso_rejected' | 'submit_not_sent' | 'redirect_timeout' | 'login_page_timeout' | 'unexpected_origin' | 'browser_error' | 'unsupported_page' | 'http_error' | 'network_error';
 type SsoResultPage = { loaded: boolean; relayForm: boolean; verificationMessage: boolean; rejectionMessage: boolean };
 function loginStage(value: string): LoginStage {
   const url = new URL(value);
@@ -23,56 +26,64 @@ export class PlaywrightAuthManager {
   private readonly retryScope=new AsyncLocalStorage<{expiredGeneration?:number}>();
   private account?:string;
   private lastLoginAt:string|null=null;
+  private lastLoginDurationMs:number|null=null;
+  private lastLoginMode?:Exclude<LoginMode,'auto'>;
+  private httpLogin?:HttpLoginDiagnostic&{attempt:'cold'|'renewal';error?:ErrorCode};
+  private httpFallbacks=0;
+  private browserPinned=false;
   get accountKey() { return this.account; }
   // Only enums, booleans and counts: never URLs, HTML, dialogs or exception text.
   private diagnostic = {stage:'starting' as LoginStage, reason:'pending' as LoginReason,
     clicked:false, ssoPostSent:false, ssoHasEncryptedField:false, callbackSeen:false, pageErrors:0, requestFailures:0, httpErrors:0, documentStatus:0,
     ssoResultPage:undefined as SsoResultPage | undefined};
-  get loginDiagnostics() { return {...this.diagnostic}; }
+  private get fallbackStatus(){return {consecutiveHttpFallbacks:this.httpFallbacks,...(this.browserPinned?{pinnedLoginMode:'browser' as const}:{})};}
+  get loginDiagnostics() { return structuredClone({...this.diagnostic,...this.fallbackStatus,...(this.httpLogin?{httpLogin:this.httpLogin}:{})}); }
   constructor(private credentials: CredentialProvider, readonly session = new SessionManager(),
-    private readonly autoReloginEnabled=()=>true) {}
+    private readonly autoReloginEnabled=()=>true,
+    private readonly mode:()=>LoginMode=()=>process.env.LEARNUS_LOGIN_MODE==='browser'?'browser':process.env.LEARNUS_LOGIN_MODE==='http'?'http':'auto',
+    private readonly allowBrowserFallback=true) {}
   async status() {
-    const result=(authenticated:boolean,reason?:'AUTH_REQUIRED')=>({
-      authenticated,lastLoginAt:this.lastLoginAt,autoReloginEnabled:this.autoReloginEnabled(),...(reason?{reason}:{}),
+    const result=(authenticated:boolean,reason?:'AUTH_REQUIRED',error?:ErrorCode)=>({
+      authenticated,lastLoginAt:this.lastLoginAt,loginMode:this.lastLoginMode??(this.browserPinned?'browser':this.mode()),
+      lastLoginDurationMs:this.lastLoginDurationMs,autoReloginEnabled:this.autoReloginEnabled(),...(reason?{reason}:{}),
+      ...this.fallbackStatus,...(error?{error}:{}),...(this.httpLogin?{httpLogin:structuredClone(this.httpLogin)}:{}),
     });
     try {
-      if(this.flight)await this.flight;
+      if(this.flight){await this.flight;if(this.session.sesskey)return result(true);}
       if(!this.session.active&&!this.lastLoginAt){
         await this.ensureAuthenticated();
         return result(true);
       }
       const generation=this.session.generation;
-      const key=this.session.active?await this.probe(true):undefined;
+      const key=this.session.active?await this.probe():undefined;
       if(key){
         if(generation===this.session.generation&&!this.flight)this.session.sesskey=key;
         return result(true);
       }
       await this.ensureAuthenticated(generation);
-      const restored=await this.probe(true);
-      if(restored)return result(true);
-      this.session.invalidate();
-      return result(false,'AUTH_REQUIRED');
+      return result(!!this.session.sesskey,this.session.sesskey?undefined:'AUTH_REQUIRED');
     }catch(error){
-      if(['AUTH_REQUIRED','AUTH_FAILED','AUTH_CHALLENGE_REQUIRED','CREDENTIALS_MISSING'].includes(safeCode(error)))
+      const code=safeCode(error);
+      if(['AUTH_REQUIRED','AUTH_FAILED','AUTH_CHALLENGE_REQUIRED','CREDENTIALS_MISSING'].includes(code))
         return result(false,'AUTH_REQUIRED');
-      if(safeCode(error)==='SETUP_REQUIRED')throw error;
+      if(code==='SETUP_REQUIRED')throw error;
+      if(this.httpLogin&&this.httpLogin.reason!=='authenticated')return result(false,'AUTH_REQUIRED',code);
+      if(code==='UNTRUSTED_AUTH_ORIGIN'||code==='LEARNUS_LOCALE_UNVERIFIED')throw error;
       throw new LearnUsError('NETWORK_ERROR');
     }
   }
-  private async probe(checkDashboard=false): Promise<string|undefined> {
-    const context = await this.session.getContext();
-    for(const path of checkDashboard?['/?lang=ko','/my/?lang=ko']:['/?lang=ko']){
-      const response=await context.request.get(ORIGIN+path,{timeout:30000});
-      try {
-        if(response.status()>=500)throw new LearnUsError('NETWORK_ERROR');
-        const html=await response.text();
-        assertActiveSession(response.status(),response.url(),html);
-        if(response.ok()&&authenticatedHtml(html,response.url()))return extractSesskey(html);
-      }catch(error){
-        if(safeCode(error)==='SESSION_EXPIRED')return;
-        throw error;
-      }finally {await response.dispose();}
-    }
+  private async probe(): Promise<string|undefined> {
+    const {request}=await this.session.getDataContext();
+    const response=await request.get(ORIGIN+'/my/',{timeout:30000});
+    try {
+      if(response.status()>=500)throw new LearnUsError('NETWORK_ERROR');
+      const html=await response.text();
+      assertActiveSession(response.status(),response.url(),html);
+      if(response.ok()&&authenticatedHtml(html,response.url()))return extractSesskey(html);
+    }catch(error){
+      if(safeCode(error)==='SESSION_EXPIRED')return;
+      throw error;
+    }finally {await response.dispose();}
   }
   async ensureAuthenticated(expiredGeneration?: number): Promise<void> {
     if(expiredGeneration!==undefined){
@@ -107,7 +118,9 @@ export class PlaywrightAuthManager {
       const scope=this.retryScope.getStore();
       if(renewing&&scope)scope.expiredGeneration??=generation;
       this.session.invalidate();
-      await this.login();
+      const started=performance.now();
+      try{await this.login(renewing);}
+      finally{this.lastLoginDurationMs=Math.round(performance.now()-started);}
       this.lastLoginAt=seoulTimestamp(Date.now());
       this.session.generation++;
     })().catch((error: unknown) => {
@@ -143,15 +156,55 @@ export class PlaywrightAuthManager {
   }
   private async challenge(page: Page) {
     // A recaptcha script alone is not a challenge. Only visible interactive UI counts.
-    return await page.locator('iframe[src*="recaptcha/api2/bframe"]:visible, .g-recaptcha:visible, #g-recaptcha:visible, input[autocomplete="one-time-code"]:visible, input[name="otp"]:visible, input[name="captcha"]:visible, #captcha:visible').count() > 0;
+    return await page.locator(`:is(${challengeControls},iframe[src*="recaptcha/api2/anchor"]):visible:not(input[type="hidden" i]):not(input[disabled])`).count() > 0;
   }
-  private async login() {
+  private async login(renewing:boolean) {
     this.diagnostic = {stage:'starting', reason:'pending', clicked:false, ssoPostSent:false, ssoHasEncryptedField:false,
       callbackSeen:false, pageErrors:0, requestFailures:0, httpErrors:0, documentStatus:0, ssoResultPage:undefined};
     const credentials = await this.credentials.getCredentials();
     const account=createHash('sha256').update(credentials.id).digest('hex');
+    const sameAccount=this.account===account,mode=this.mode();
+    let fallback=false;
+    if(mode!=='browser'&&!this.browserPinned){
+      // A fresh jar avoids both a stale Moodle cookie and Yonsei's existing-SSO relay variant.
+      const next=this.session.newDataSession();
+      const http=new HttpAuthManager(next);
+      let failure:ErrorCode|undefined;
+      this.lastLoginMode='http';
+      try{
+        await http.login(credentials);
+        const sesskey=await next.pinKorean();
+        this.session.useDataSession(next);
+        this.session.sesskey=sesskey;
+        this.account=account;
+        this.httpFallbacks=0;
+        this.diagnostic.stage='learnus';
+        this.diagnostic.reason='authenticated';
+        return;
+      }catch(error){
+        const code=error instanceof LearnUsError?error.code:'PARSE_ERROR';
+        failure=code;
+        this.diagnostic.reason=code==='AUTH_CHALLENGE_REQUIRED'?'challenge':code==='AUTH_FAILED'?'sso_rejected':
+          code==='UNTRUSTED_AUTH_ORIGIN'?'unexpected_origin':code==='SSO_UNEXPECTED'?'unsupported_page':'network_error';
+        if(code==='AUTH_FAILED'||code==='AUTH_CHALLENGE_REQUIRED'){
+          this.httpFallbacks=0;
+          throw error;
+        }
+        if(!this.allowBrowserFallback)throw error;
+        fallback=true;
+        this.browserPinned=++this.httpFallbacks>=2;
+      }finally{
+        const diagnostic=http.diagnostics;
+        this.httpLogin={...diagnostic,reason:diagnostic.reason==='pending'&&failure==='PARSE_ERROR'?'parse_error':diagnostic.reason,
+          attempt:renewing?'renewal':'cold',...(failure?{error:failure}:{})};
+      }
+    }
+    this.lastLoginMode='browser';
+    await this.browserLogin(credentials,account,sameAccount&&!fallback);
+  }
+  private async browserLogin(credentials:Credentials,account:string,sameAccount:boolean) {
     const context=await this.session.getContext();
-    if(this.account&&this.account!==account)await context.clearCookies();
+    await this.session.prepareBrowserLogin(context,sameAccount);
     const page = await context.newPage();
     let dialogChallenge = false;
     let dialogSeen = false;
@@ -184,6 +237,27 @@ export class PlaywrightAuthManager {
       }
     };
     try {
+      const cdp=await context.newCDPSession(page);
+      await cdp.send('Network.enable');
+      await cdp.send('Network.setBypassServiceWorker',{bypass:true});
+      // Request interception covers each redirect hop. Load the captured static dependency without browser headers.
+      const jquery='https://code.jquery.com/jquery-1.12.1.min.js';
+      const intercept=async({requestId,request,resourceType}:{requestId:string;request:{url:string;method:string};resourceType?:string})=>{
+        if(trustedUrl(request.url))return cdp.send('Fetch.continueRequest',{requestId});
+        if(request.url===jquery&&request.method==='GET'&&resourceType==='Script'){
+          try{
+            const asset=await fetch(jquery,{redirect:'error',signal:AbortSignal.timeout(5000)});
+            if(asset.ok)return cdp.send('Fetch.fulfillRequest',{requestId,responseCode:200,
+              responseHeaders:[{name:'content-type',value:'application/javascript'}],
+              body:Buffer.from(await asset.arrayBuffer()).toString('base64')});
+            await asset.body?.cancel();
+          }catch{/* A missing optional asset follows the blocked-resource path. */}
+        }
+        if(resourceType==='Document')this.diagnostic.reason='unexpected_origin';
+        return cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
+      };
+      cdp.on('Fetch.requestPaused',event=>{void intercept(event).catch(()=>undefined);});
+      await cdp.send('Fetch.enable');
       // Start on LearnUs so the browser can establish its session before entering SSO.
       await page.goto(`${ORIGIN}/?lang=ko`, {waitUntil:'domcontentloaded', timeout:30000});
       checkHttp();
@@ -212,6 +286,10 @@ export class PlaywrightAuthManager {
             };
           }, `${ORIGIN}/passni/sso/spLoginData.php`).catch(() => undefined);
           this.diagnostic.ssoResultPage = result ?? this.diagnostic.ssoResultPage;
+          if(result?.verificationMessage&&!result.relayForm){
+            this.diagnostic.reason='challenge';
+            throw new LearnUsError('AUTH_CHALLENGE_REQUIRED');
+          }
           if (result?.loaded && result.rejectionMessage && !result.relayForm && !result.verificationMessage &&
               !this.diagnostic.callbackSeen && loginStage(page.url()) === 'sso_result') {
             this.diagnostic.reason = 'sso_rejected';
@@ -220,13 +298,25 @@ export class PlaywrightAuthManager {
         }
         const html = await page.content().catch(() => '');
         if (authenticatedHtml(html, page.url())) {
-          const key=await this.probe();
-          if(key){this.session.sesskey=key;this.account=account;this.diagnostic.reason='authenticated';return;}
+          const key=extractSesskey(html);
+          if(key){
+            const next=this.session.newDataSession(await context.cookies());
+            this.session.sesskey=await next.pinKorean();
+            this.session.useDataSession(next);
+            this.account=account;
+            this.diagnostic.reason='authenticated';
+            return;
+          }
         }
         if (!submitted && await page.locator('#loginId').isVisible()) {
           // Never enter credentials on an unexpected host.
           if (new URL(page.url()).origin !== 'https://infra.yonsei.ac.kr') {
             this.diagnostic.reason = 'unexpected_origin'; throw new LearnUsError('AUTH_FAILED');
+          }
+          const action=await page.locator('#loginId').evaluate((input:HTMLInputElement)=>input.form?.action).catch(()=>undefined);
+          if(!action||!URL.canParse(action)||new URL(action).origin!==SSO_ORIGIN||new URL(action).pathname!=='/sso/PmSSOAuthService'){
+            this.diagnostic.reason='unexpected_origin';
+            throw new LearnUsError('UNTRUSTED_AUTH_ORIGIN');
           }
           // The captured SSO page initializes in body.onload, after DOMContentLoaded.
           const ready = await page.evaluate(() => document.readyState === 'complete').catch(() => false);
@@ -243,6 +333,7 @@ export class PlaywrightAuthManager {
       throw new LearnUsError('AUTH_FAILED');
     } catch (error) {
       if (error instanceof LearnUsError) throw error;
+      if(this.diagnostic.reason==='unexpected_origin')throw new LearnUsError('UNTRUSTED_AUTH_ORIGIN');
       if (error instanceof Error && /^page\.goto: net::ERR_(?!ABORTED\b)[A-Z0-9_]+\b/.test(error.message)) {
         this.diagnostic.reason = 'network_error';
         throw new LearnUsError('NETWORK_ERROR');
@@ -257,6 +348,9 @@ export class PlaywrightAuthManager {
     this.session.generation++;
     this.account=undefined;
     this.lastLoginAt=null;
+    this.lastLoginDurationMs=null;
+    this.lastLoginMode=undefined;
+    this.httpLogin=undefined;
     this.recovery=undefined;
   }
   async close() { await this.flight?.catch(() => undefined); await this.session.close(); }

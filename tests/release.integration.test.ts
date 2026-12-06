@@ -36,7 +36,7 @@ it.skipIf(!enabled)('checks release read-only shapes in one real session, accept
     checkpoint = 'authenticate';
     await auth.ensureAuthenticated();
     const generation = auth.session.generation;
-    const context = await auth.session.getContext();
+    const context = await auth.session.getDataContext();
     const courses = await call('learnus_list_courses');
     check(Array.isArray(courses.courses), 'courses');
     const weekly = await call('learnus_get_weekly_tasks');
@@ -67,7 +67,7 @@ it.skipIf(!enabled)('checks release read-only shapes in one real session, accept
       check(Array.isArray(learning.requiredIncomplete), 'requiredIncomplete');
     }
     checkpoint = 'session';
-    check(auth.session.generation === generation && await auth.session.getContext() === context, 'reused');
+    check(auth.session.generation === generation && await auth.session.getDataContext() === context, 'reused');
   } catch (error) {
     throw new Error(integrationFailure('RELEASE', checkpoint, error, auth.loginDiagnostics));
   } finally {
