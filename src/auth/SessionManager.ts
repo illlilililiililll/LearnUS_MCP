@@ -26,10 +26,9 @@ export class SessionManager {
   get active() { return this.authenticated; }
   async getDataContext() {return this.data;}
   newDataSession(cookies:SessionCookie[]=[]){return new FetchSession(this.fetcher,cookies);}
-  useDataSession(data:FetchSession,browserSynced=false) {
+  useDataSession(data:FetchSession) {
     this.data=data;
     this.authenticated=true;
-    if(browserSynced)this.browserSession=data;
   }
   private browserCookies(cookies:SessionCookie[]) {
     return cookies.flatMap(cookie=>{

@@ -4,7 +4,8 @@ import { LearnUsError } from '../errors.js';
 export type RequestCategory = 'page'|'calendar'|'announcement'|'notification'|'completion'|'file';
 type Timing={calls:number;elapsedMs:number;requests:number;queueMs:number;maxQueueMs:number;serviceMs:number;
   firstStartMs?:number;lastFinishMs?:number};
-type Profile=Timing&{stages:Record<string,Timing>;counts:Record<string,number>};
+type Profile=Timing&{stages:Record<string,Timing>;counts:Record<string,number>;duplicateGets:Record<string,number>;
+  attendanceRequests:Record<number,number>;assignmentIndexHeaders:string[]};
 
 export interface LearnUsPerformanceMetrics {
   networkRequestsStarted:number;
@@ -47,7 +48,8 @@ export function requestIdentity(method:string,url:string,body:unknown,generation
 export class DataRequestCoordinator {
   private readonly metrics=blank();
   private readonly flights=new Map<string,Promise<unknown>>();
-  private readonly profile=new AsyncLocalStorage<{tool:Profile;start:number;stage?:Timing;background:boolean}>();
+  private readonly profile=new AsyncLocalStorage<{tool:Profile;start:number;stage?:Timing;background:boolean;
+    seenGets:Set<string>;attendanceByCourse:Map<string,number>}>();
   private readonly urgent=new AsyncLocalStorage<boolean>();
   private active=0;
   private readonly waiters:Array<{priority:number;resume:()=>void}>=[];
@@ -67,6 +69,14 @@ export class DataRequestCoordinator {
     const tool=this.profile.getStore()?.tool;
     if(tool)tool.counts[key]=(tool.counts[key]??0)+1;
   }
+  recordAssignmentIndexHeaders(headers:string[]):void{
+    const current=this.profile.getStore()?.tool.assignmentIndexHeaders;
+    if(current)for(const header of headers)if(!current.includes(header))current.push(header);
+  }
+  recordAttendanceCourse(courseId:string):void{
+    const courses=this.profile.getStore()?.attendanceByCourse;
+    if(courses&&!courses.has(courseId))courses.set(courseId,0);
+  }
   cacheHit(key:string):void{
     this.metrics.cacheHits++;
     const category=key.split(':',1)[0];
@@ -76,10 +86,15 @@ export class DataRequestCoordinator {
   coalesced():void{this.metrics.coalescedRequests++;}
   async tool<T>(name:string,work:()=>Promise<T>,background=false):Promise<T>{
     if(!background&&this.profile.getStore())return work();
-    const tool=this.metrics.tools[name]??={...timing(),stages:{},counts:{}};
-    const start=performance.now();
+    const tool=this.metrics.tools[name]??={...timing(),stages:{},counts:{},duplicateGets:{},attendanceRequests:{},assignmentIndexHeaders:[]};
+    const start=performance.now(),attendanceByCourse=new Map<string,number>();
     tool.calls++;
-    try{return await this.profile.run({tool,start,background},work);}finally{tool.elapsedMs+=performance.now()-start;}
+    try{return await this.profile.run({tool,start,background,seenGets:new Set(),attendanceByCourse},work);}
+    finally{
+      tool.elapsedMs+=performance.now()-start;
+      for(const requests of attendanceByCourse.values())
+        tool.attendanceRequests[requests]=(tool.attendanceRequests[requests]??0)+1;
+    }
   }
   async stage<T>(name:string,work:()=>Promise<T>):Promise<T>{
     const profile=this.profile.getStore();
@@ -126,8 +141,16 @@ export class DataRequestCoordinator {
     const priority=profile?.background?0:input.category==='calendar'||this.urgent.getStore()?2:1;
     const flight=(async()=>{const queued=performance.now();await this.permit(priority);this.metrics.networkRequestsStarted++;this.metrics.activeRequests++;this.metrics.peakConcurrentRequests=Math.max(this.metrics.peakConcurrentRequests,this.metrics.activeRequests);
       const {category,method,url}=input;
-      const pathname=new URL(url).pathname;
+      const {pathname,searchParams}=new URL(url);
       const pattern=method.toUpperCase()+' '+(pathname.startsWith('/pluginfile.php/')?'/pluginfile.php/*':pathname);
+      if(profile&&method.toUpperCase()==='GET'){
+        if(profile.seenGets.has(key))profile.tool.duplicateGets[pattern]=(profile.tool.duplicateGets[pattern]??0)+1;
+        profile.seenGets.add(key);
+        if(category==='completion'){
+          const courseId=searchParams.get('id')??searchParams.get('courseid')??searchParams.get('course');
+          if(courseId)profile.attendanceByCourse.set(courseId,(profile.attendanceByCourse.get(courseId)??0)+1);
+        }
+      }
       const started=performance.now(),queueMs=started-queued;
       const timings=[profile?.tool,profile?.stage];
       for(const target of timings)if(target){target.requests++;target.queueMs+=queueMs;target.maxQueueMs=Math.max(target.maxQueueMs,queueMs);}

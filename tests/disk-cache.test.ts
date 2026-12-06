@@ -94,7 +94,7 @@ it.skipIf(!verifyNative)('requires user-only permissions on cache storage',async
   }
 },20000);
 
-function client(root:string,clock:()=>number) {
+function client(root:string,clock:()=>number,assignmentIndex=false) {
   const auth=new PlaywrightAuthManager({getCredentials:vi.fn()});
   vi.spyOn(auth,'ensureAuthenticated').mockResolvedValue();
   const marker='<body class="loggedin"><script>M.cfg={sesskey:"fixture"}</script>';
@@ -116,7 +116,7 @@ function client(root:string,clock:()=>number) {
     return {url:()=>url,status:()=>200,ok:()=>true,text:async()=>body,dispose:async()=>{}};
   });
   vi.spyOn(auth.session,'getDataContext').mockResolvedValue({request:{get}} as never);
-  const instance=new LearnUsClient(auth,{persistent:{root,account:()=>owner},now:clock});
+  const instance=new LearnUsClient(auth,{persistent:{root,account:()=>owner},now:clock,assignmentIndex});
   vi.spyOn(instance,'upcoming').mockResolvedValue({events:[],warnings:[],truncated:false});
   vi.spyOn(instance,'listAnnouncements').mockResolvedValue({items:[],warnings:[],diagnostics:{courseCount:0,announcementWidgetCount:0,emptyCourseCount:0,boardCount:0,boardRequestCount:0,announcementCount:0,parserMismatchCount:0}});
   vi.spyOn(instance,'getVideoAttendance').mockResolvedValue({mode:'unknown',items:[],currentWeek:undefined,semester:undefined,warnings:[]});
@@ -134,6 +134,12 @@ it('returns the prior weekly snapshot on restart and refreshes it before the nex
   vi.spyOn(second,'listActivities').mockImplementation(async()=>{await gate;return {activities:[{id:13,type:'unknown',module:'resource'}]};});
   try{
     expect(await second.getWeeklyTasks(input)).toMatchObject({stale:true,cachedAt:expect.any(String),resources:[{cmid:12}]});
+    const pending=vi.fn();
+    const refresh=second.finishWeeklyRefresh().then(pending);
+    await Promise.resolve();
+    expect(pending).not.toHaveBeenCalled();
+    release();
+    await refresh;
   }finally{release();}
   await expect.poll(async()=>(await second.getWeeklyTasks(input)).resources?.[0]?.cmid).toBe(13);
   expect(await second.getWeeklyTasks({...input,refresh:true})).not.toHaveProperty('cachedAt');
@@ -160,8 +166,17 @@ it('keeps the weekly cache for completed items separate from the opt-out cache',
   });
 });
 
+it('checks assignment details without spending requests on the index by default',async()=>{
+  const {root,clock}=await fixture(),{get,instance}=client(root,clock);
+  vi.spyOn(instance,'listActivities').mockResolvedValue({activities:[11,12,13].map(id=>({id,type:'assign',completionState:'incomplete'}))});
+  expect((await instance.getWeeklyTasks({courseId:'7',from:'2026-12-01',to:'2026-12-06'})).assignments).toHaveLength(3);
+  const paths=get.mock.calls.map(([url])=>new URL(url).pathname);
+  expect(paths).not.toContain('/mod/assign/index.php');
+  expect(paths.filter(path=>path==='/mod/assign/view.php')).toHaveLength(3);
+});
+
 it('revalidates a complete assignment index, reuses unchanged details, and sees deadline and submission changes',async()=>{
-  const {root,clock}=await fixture(),{get,instance,setState}=client(root,clock);
+  const {root,clock}=await fixture(),{get,instance,setState}=client(root,clock,true);
   vi.spyOn(instance,'listActivities').mockResolvedValue({activities:[11,12,13].map(id=>({id,type:'assign',completionState:'incomplete'}))});
   const details=()=>get.mock.calls.filter(([url])=>new URL(url).pathname==='/mod/assign/view.php').map(([url])=>new URL(url).searchParams.get('id'));
   const options={courseId:'7',from:'2026-12-01',to:'2026-12-06',includeCompleted:true};
@@ -184,9 +199,16 @@ it('revalidates a complete assignment index, reuses unchanged details, and sees 
 it('recognizes Korean index headers and falls back on absent submission columns',()=>{
   const html='<table><tr><th>과제명</th><th>제출 기한</th><th>제출 여부</th></tr>'+
     '<tr><td><a href="/mod/assign/view.php?id=11">한국어 과제</a></td><td>2026-12-03 12:00</td><td>제출 완료</td></tr></table>';
-  expect(parseAssignmentIndex(html)).toMatchObject({completeSummary:false,rows:new Map([[11,{cmid:11,title:'한국어 과제',
-    dueDate:'2026-12-03T12:00:00+09:00',submissionStatus:'제출 완료'}]])});
-  expect(parseAssignmentIndex(html.replace('제출 여부','Unknown'))).toBeUndefined();
+  expect(parseAssignmentIndex(html)).toMatchObject({reason:'header mismatch',headers:['과제명','제출 기한','제출 여부'],
+    index:{completeSummary:false,rows:new Map([[11,{cmid:11,title:'한국어 과제',
+      dueDate:'2026-12-03T12:00:00+09:00',submissionStatus:'제출 완료'}]])}});
+  expect(parseAssignmentIndex(html.replace('제출 여부','Private name'))).toEqual({reason:'header mismatch',headers:['과제명','제출 기한']});
+  expect(parseAssignmentIndex('<main>No table</main>')).toEqual({reason:'no table',headers:[]});
+  const headers=['과제명','제출 기한','제출 여부','채점 상태','점수','최근 수정 일시','남은 시간'];
+  const invalid='<table><tr>'+headers.map(label=>'<th>'+label+'</th>').join('')+'</tr>'+
+    '<tr><td><a href="/mod/assign/view.php?id=11">Private name</a></td><td>invalid</td><td>미제출</td>'+
+    '<td></td><td></td><td></td><td></td></tr></table>';
+  expect(parseAssignmentIndex(invalid)).toEqual({reason:'row parse failed',headers});
 });
 
 it('uses the platform-specific cache root',()=>{

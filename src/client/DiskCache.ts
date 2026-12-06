@@ -4,7 +4,7 @@ import path from 'node:path';
 import { atomicWrite, privateCacheDirectory } from '../setup/EnvFile.js';
 import { seoulTimestamp } from '../normalize.js';
 
-const version=2,day=86400000;
+const version=3,day=86400000;
 const sensitive=/^(?:html|rawHtml|rawResponse|headers|cookies?|sesskey|sessionKey|token|credentials?|password|fileId)$/i;
 const accountPattern=/^[a-f0-9]{64}$/;
 const cacheFile=/^v\d+-(?:20\d{2}-(?:[12]|winter|summer)|archive)-[a-z0-9-]+-[a-f0-9]{64}\.json$/;
@@ -76,6 +76,9 @@ export class DiskCache {
     const file=this.file(account,key),item=await this.read<T>(file);
     if(item)await this.touch(file);
     return item?.value;
+  }
+  async finishRefreshes():Promise<void>{
+    await Promise.all(this.flights.values());
   }
   private async touch(file:string) {
     const info=await linkFree(file);

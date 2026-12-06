@@ -68,13 +68,13 @@ export class PlaywrightAuthManager {
         return result(false,'AUTH_REQUIRED');
       if(code==='SETUP_REQUIRED')throw error;
       if(this.httpLogin&&this.httpLogin.reason!=='authenticated')return result(false,'AUTH_REQUIRED',code);
-      if(code==='UNTRUSTED_AUTH_ORIGIN')throw error;
+      if(code==='UNTRUSTED_AUTH_ORIGIN'||code==='LEARNUS_LOCALE_UNVERIFIED')throw error;
       throw new LearnUsError('NETWORK_ERROR');
     }
   }
   private async probe(): Promise<string|undefined> {
     const {request}=await this.session.getDataContext();
-    const response=await request.get(ORIGIN+'/my/?lang=ko',{timeout:30000});
+    const response=await request.get(ORIGIN+'/my/',{timeout:30000});
     try {
       if(response.status()>=500)throw new LearnUsError('NETWORK_ERROR');
       const html=await response.text();
@@ -172,7 +172,8 @@ export class PlaywrightAuthManager {
       let failure:ErrorCode|undefined;
       this.lastLoginMode='http';
       try{
-        const sesskey=await http.login(credentials);
+        await http.login(credentials);
+        const sesskey=await next.pinKorean();
         this.session.useDataSession(next);
         this.session.sesskey=sesskey;
         this.account=account;
@@ -299,8 +300,9 @@ export class PlaywrightAuthManager {
         if (authenticatedHtml(html, page.url())) {
           const key=extractSesskey(html);
           if(key){
-            this.session.useDataSession(this.session.newDataSession(await context.cookies()),true);
-            this.session.sesskey=key;
+            const next=this.session.newDataSession(await context.cookies());
+            this.session.sesskey=await next.pinKorean();
+            this.session.useDataSession(next);
             this.account=account;
             this.diagnostic.reason='authenticated';
             return;

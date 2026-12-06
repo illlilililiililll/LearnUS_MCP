@@ -1,6 +1,6 @@
 export type ErrorCode = 'CREDENTIALS_MISSING' | 'AUTH_FAILED' | 'AUTH_CHALLENGE_REQUIRED' | 'AUTH_REQUIRED' | 'SESSION_EXPIRED' | 'NETWORK_ERROR' | 'PARSE_ERROR' | 'ENDPOINT_UNAVAILABLE' | 'DOWNLOAD_TOO_LARGE' | 'NOT_FOUND' | 'FILE_ID_EXPIRED_OR_UNKNOWN' | 'INVALID_DATE_RANGE' |
   'SETUP_REQUIRED' | 'SETUP_IN_PROGRESS' | 'INVALID_SETUP_SETTING' | 'INVALID_DOWNLOAD_ROOT' |
-  'INVALID_BROWSER_EXECUTABLE' | 'CONFIG_UNAVAILABLE' | 'SSO_UNEXPECTED' | 'UNTRUSTED_AUTH_ORIGIN' |
+  'INVALID_BROWSER_EXECUTABLE' | 'CONFIG_UNAVAILABLE' | 'SSO_UNEXPECTED' | 'UNTRUSTED_AUTH_ORIGIN' | 'LEARNUS_LOCALE_UNVERIFIED' |
   'ASSIGNMENT_SUBMISSION_UNAVAILABLE' | 'SUBMISSION_PLAN_EXPIRED_OR_UNKNOWN' | 'SUBMISSION_CHANGED' | 'SUBMISSION_IN_PROGRESS' |
   'ASSIGNMENT_CANCELLATION_UNAVAILABLE' | 'ASSIGNMENT_FILE_REPLACEMENT_UNAVAILABLE' | 'SUBMISSION_ATTACHMENT_NOT_FOUND' |
   'SUBMISSION_FILE_UNAVAILABLE' | 'SUBMISSION_FILE_TOO_LARGE' | 'SUBMISSION_FILE_CONFLICT' | 'SUBMISSION_VALIDATION_FAILED' |
@@ -15,6 +15,7 @@ export const errorMessages: Partial<Record<ErrorCode, string>> = {
   AUTH_REQUIRED: 'LearnUs could not restore the session. Check the configured credentials and complete any required verification.',
   SSO_UNEXPECTED: 'The HTTP login flow could not confirm the next Yonsei SSO step.',
   UNTRUSTED_AUTH_ORIGIN: 'Yonsei SSO attempted a transfer outside its approved HTTPS origins.',
+  LEARNUS_LOCALE_UNVERIFIED: 'LearnUs could not confirm Korean as the language of the authenticated session.',
   NOT_FOUND: 'The requested LearnUs item does not exist or has been removed.',
   FILE_ID_EXPIRED_OR_UNKNOWN: 'This fileId is unknown or expired. Call learnus_list_files again and use a fileId from the current MCP process.',
   INVALID_DATE_RANGE: 'The from date must be on or before the to date.',
@@ -54,5 +55,5 @@ export function safeCode(error: unknown): ErrorCode {
 }
 export function rethrowAuthError(error:unknown):void {
   if(error instanceof LearnUsError&&['SESSION_EXPIRED','AUTH_REQUIRED','AUTH_FAILED','AUTH_CHALLENGE_REQUIRED','CREDENTIALS_MISSING','SETUP_REQUIRED',
-    'SSO_UNEXPECTED','UNTRUSTED_AUTH_ORIGIN'].includes(error.code))throw error;
+    'SSO_UNEXPECTED','UNTRUSTED_AUTH_ORIGIN','LEARNUS_LOCALE_UNVERIFIED'].includes(error.code))throw error;
 }

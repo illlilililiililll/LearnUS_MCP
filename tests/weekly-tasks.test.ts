@@ -136,8 +136,10 @@ it('keeps the same coursework, video, calendar, and announcement results through
     expect(urls.filter(url=>url.includes('/mod/quiz/')).sort()).toEqual([21,22].map(id=>origin+'/mod/quiz/view.php?id='+id));
     expect(urls.some(url=>url.includes('/mod/ubboard/article.php'))).toBe(true);
     expect(optimized.post).toHaveBeenCalledTimes(reference.post.mock.calls.length);
-    const stages=optimized.client.performanceMetrics().tools.get_weekly_tasks.stages;
-    expect(stages['assignment details'].requests).toBe(3);
+    const {stages,duplicateGets,attendanceRequests}=optimized.client.performanceMetrics().tools.get_weekly_tasks;
+    expect(urls.filter(url=>url.includes('/course/view.php'))).toHaveLength(1);
+    expect(duplicateGets).toEqual({});
+    expect(attendanceRequests).toEqual({1:1});
     expect(stages['attendance reports'].requests).toBeGreaterThanOrEqual(1);
     expect(urls.filter(url=>url.includes('/report/'))).toEqual(reference.get.mock.calls.map(([url])=>url).filter(url=>url.includes('/report/')));
   }finally{clock.mockRestore();}

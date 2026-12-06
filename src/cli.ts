@@ -9,6 +9,9 @@ import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { chromium } from 'playwright';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { SetupCredentialProvider, type CredentialProvider } from './auth/CredentialProvider.js';
 import { PlaywrightAuthManager, type LoginMode } from './auth/PlaywrightAuthManager.js';
 import { SessionManager } from './auth/SessionManager.js';
@@ -24,7 +27,7 @@ import { productionSettings, type SetupSettings } from './setup/Settings.js';
 import { browserCache, installRoot, isExecutable, ownedPaths, purgeManaged, readManifest, verifyOwnedPath } from './setup/ManagedInstall.js';
 
 for(const key of ['DEBUG','PWDEBUG','NODE_DEBUG'])delete process.env[key];
-const usage='learnus-mcp setup | doctor | cache clear | snapshot --out FILE [--server PATH] | bench-login [--runs 3] [--concurrency 6] | install [--client claude|claude-code|codex | --all] [--dry-run] | uninstall [--client ... | --all] [--dry-run] [--purge]';
+const usage='learnus-mcp setup | doctor | cache clear | snapshot --out FILE [--server PATH] | bench-login [--runs 3] [--concurrency 1,3,6] [--mode http|browser] [--server PATH] [--assignment-index] | install [--client claude|claude-code|codex | --all] [--dry-run] | uninstall [--client ... | --all] [--dry-run] [--purge]';
 const entry=fileURLToPath(new URL('./index.js',import.meta.url));
 const require=createRequire(import.meta.url);
 
@@ -62,7 +65,8 @@ async function login(settings:SetupSettings,provider:CredentialProvider=new Setu
 type BenchMode=Exclude<LoginMode,'auto'>;
 type Milliseconds={coldMs?:number;warmMs?:number;coursesMs?:number;cachedCoursesMs?:number;weeklyMs?:number;cachedWeeklyMs?:number};
 type Timing=Milliseconds&{error?:string;weeklyProfile?:LearnUsPerformanceMetrics['tools'][string];weeklyCache?:'hit'|'stale hit'|'stale components'|'miss';
-  weeklyWarnings?:string[];throttled?:number;queueLimit?:number;peakConcurrency?:number;restartRequests?:number};
+  weeklyWarnings?:string[];throttled?:number;queueLimit?:number;peakConcurrency?:number;restartRequests?:number;restartRefreshRequests?:number;
+  requestsByPattern?:Record<string,number>};
 function benchAuth(mode:BenchMode,settings:SetupSettings) {
   const session=new SessionManager(()=>settings.get('browserExecutablePath'));
   return new PlaywrightAuthManager(new SetupCredentialProvider(settings),session,()=>true,()=>mode,false);
@@ -75,7 +79,8 @@ async function weeklyRestartSample(mode:BenchMode,root:string) {
   await verifyOwnedPath(root);
   const settings=productionSettings();
   await settings.load();
-  const auth=benchAuth(mode,settings),client=new LearnUsClient(auth,{settings,persistent:{root,account:()=>cacheAccount(settings.account().pair?.[0])}});
+  const auth=benchAuth(mode,settings),client=new LearnUsClient(auth,{settings,assignmentIndex:process.env.LEARNUS_BENCH_ASSIGNMENT_INDEX==='1',
+    persistent:{root,account:()=>cacheAccount(settings.account().pair?.[0])}});
   const result:Timing={};
   try{
     const start=performance.now();
@@ -83,9 +88,14 @@ async function weeklyRestartSample(mode:BenchMode,root:string) {
     const metrics=client.performanceMetrics();
     result.restartRequests=metrics.tools.get_weekly_tasks?.requests??0;
     result.weeklyCache=metrics.cacheHitsByKey.weekly?(weekly.stale?'stale hit':'hit'):weekly.stale?'stale components':'miss';
-    if(weekly.cachedAt)result.cachedWeeklyMs=Math.round(performance.now()-start);
+    result.cachedWeeklyMs=Math.round(performance.now()-start);
   }catch(error){result.error='weekly after restart: '+safeCode(error);}
-  finally{await auth.close().catch(()=>undefined);}
+  if(result.weeklyCache==='stale hit'){
+    try{await client.finishWeeklyRefresh();}
+    catch(error){result.error='weekly background revalidation: '+safeCode(error);}
+    finally{result.restartRefreshRequests=client.performanceMetrics().tools.cache_revalidation?.requests??0;}
+  }
+  await auth.close().catch(()=>undefined);
   emit(result);
   return 0;
 }
@@ -122,23 +132,37 @@ async function loginSample(mode:BenchMode) {
     }catch(error){record('warm login',error);}
     if(result.warmMs!==undefined){
       const weeklyRoot=path.join(root,'weekly');
-      const weekly=new LearnUsClient(auth,{settings,persistent:{...persistent,root:weeklyRoot}});
+      const weekly=new LearnUsClient(auth,{settings,persistent:{...persistent,root:weeklyRoot},
+        assignmentIndex:process.env.LEARNUS_BENCH_ASSIGNMENT_INDEX==='1'});
       try{
         const start=performance.now();
         const first=await weekly.getWeeklyTasks();
         result.weeklyMs=Math.round(performance.now()-start);
         result.weeklyWarnings=first.warnings.filter(warning=>/^[A-Z][A-Z0-9_]{1,79}$/.test(warning)).slice(0,20);
-        const {stdout}=await promisify(execFile)(process.execPath,[fileURLToPath(import.meta.url),'__bench-weekly-cache',mode,weeklyRoot],
-          {timeout:120000,windowsHide:true,maxBuffer:4096});
-        const restart=JSON.parse(stdout) as Timing;
-        result.weeklyCache=restart.weeklyCache;
-        result.cachedWeeklyMs=restart.cachedWeeklyMs;
-        result.restartRequests=restart.restartRequests;
-        if(restart.error)errors.push(restart.error);
+        try{
+          const {stdout}=await promisify(execFile)(process.execPath,[fileURLToPath(import.meta.url),'__bench-weekly-cache',mode,weeklyRoot],
+            {timeout:180000,windowsHide:true,maxBuffer:4096});
+          const restart=JSON.parse(stdout) as Timing;
+          result.weeklyCache=restart.weeklyCache;
+          result.cachedWeeklyMs=restart.cachedWeeklyMs;
+          result.restartRequests=restart.restartRequests;
+          result.restartRefreshRequests=restart.restartRefreshRequests;
+          if(restart.error)errors.push(restart.error);
+        }catch(error){
+          const failure=error as {killed?:boolean;stdout?:string};
+          let reason='BENCH_CHILD_FAILED';
+          if(failure.killed)reason='BENCH_CHILD_TIMEOUT';
+          else if(failure.stdout)try{
+            const code=(JSON.parse(failure.stdout) as Timing).error;
+            if(code&&/^[A-Z][A-Z_]+$/.test(code))reason=code;
+          }catch{/* The child did not return usable diagnostics. */}
+          errors.push('weekly restart process: '+reason);
+        }
       }catch(error){record('weekly tasks',error);}
       finally{
         const metrics=weekly.performanceMetrics();
         result.weeklyProfile=metrics.tools.get_weekly_tasks;
+        result.requestsByPattern=metrics.requestsByPattern;
         result.queueLimit=metrics.concurrencyLimit;
         result.peakConcurrency=metrics.peakConcurrentRequests;
         result.throttled=metrics.throttledResponses;
@@ -155,63 +179,106 @@ async function loginSample(mode:BenchMode) {
   return 0;
 }
 
+async function serverWeeklySample(server:string,concurrency:number):Promise<Timing> {
+  const executable=path.resolve(server);
+  const env=Object.fromEntries(Object.entries(process.env).filter((pair):pair is [string,string]=>pair[1]!==undefined));
+  env.LEARNUS_MAX_CONCURRENT_REQUESTS=String(concurrency);
+  const transport=new StdioClientTransport({command:process.execPath,args:[executable],cwd:path.dirname(path.dirname(executable)),env,stderr:'pipe'});
+  transport.stderr?.on('data',()=>undefined);
+  const client=new Client({name:'learnus-weekly-benchmark',version:'1.0.0'});
+  const result:Timing={};
+  try{
+    await client.connect(transport);
+    const start=performance.now();
+    const auth=CallToolResultSchema.parse(await client.callTool({name:'learnus_auth_status',arguments:{}},undefined,{timeout:120000}));
+    const body=auth.content.find(item=>item.type==='text')?.text;
+    const state=auth.structuredContent??(body?JSON.parse(body):undefined);
+    if(auth.isError||state?.authenticated!==true)return {error:'baseline login: AUTH_REQUIRED'};
+    result.coldMs=Math.round(performance.now()-start);
+    const weeklyStart=performance.now();
+    const weekly=await client.callTool({name:'learnus_get_weekly_tasks',arguments:{}},undefined,{timeout:180000});
+    if(weekly.isError)result.error='baseline weekly: TOOL_ERROR';
+    else result.weeklyMs=Math.round(performance.now()-weeklyStart);
+    return result;
+  }catch{return {...result,error:'baseline server: BENCH_LOGIN_FAILED'};}
+  finally{await client.close().catch(()=>undefined);}
+}
+
 async function benchLogin(args:string[]) {
-  const {values}=parseArgs({args,options:{runs:{type:'string',default:'3'},concurrency:{type:'string'}},strict:true});
+  const {values}=parseArgs({args,options:{runs:{type:'string',default:'3'},concurrency:{type:'string'},mode:{type:'string'},
+    server:{type:'string'},'assignment-index':{type:'boolean'}},strict:true});
   const runs=Number(values.runs);
   if(!/^\d+$/.test(values.runs)||!Number.isSafeInteger(runs)||runs<1)throw new Error('INVALID_ARGUMENTS');
-  const concurrency=maxConcurrentRequests(values.concurrency);
-  if(values.concurrency!==undefined&&(!/^\d+$/.test(values.concurrency)||Number(values.concurrency)!==concurrency))
+  const levels=(values.concurrency??String(maxConcurrentRequests())).split(',');
+  if(levels.some(level=>!/^\d+$/.test(level)||Number(level)!==maxConcurrentRequests(level))||
+    values.mode!==undefined&&values.mode!=='http'&&values.mode!=='browser'||
+    values.server&&(values.mode==='http'||values['assignment-index']))
     throw new Error('INVALID_ARGUMENTS');
+  const concurrencies=[...new Set(levels.map(Number))];
   const settings=productionSettings();
   await settings.load();
   if(!settings.account().pair)throw new Error('SETUP_REQUIRED');
-  const samples:{mode:BenchMode;run:number;timing:Timing}[]=[];
+  const samples:{mode:BenchMode;run:number;concurrency:number;timing:Timing}[]=[];
   const spawn=promisify(execFile);
-  for(let run=1;run<=runs;run++){
-    const order:BenchMode[]=run%2?['browser','http']:['http','browser'];
+  for(let run=1;run<=runs;run++)for(const concurrency of run%2?concurrencies:[...concurrencies].reverse()){
+    const order:BenchMode[]=values.server?['browser']:values.mode?[values.mode]:run%2?['browser','http']:['http','browser'];
     for(const mode of order){
       let timing:Timing;
-      try {
+      if(values.server)timing=await serverWeeklySample(values.server,concurrency);
+      else try {
         const {stdout}=await spawn(process.execPath,[fileURLToPath(import.meta.url),'__bench-login',mode],
-          {timeout:240000,windowsHide:true,maxBuffer:16384,env:{...process.env,LEARNUS_MAX_CONCURRENT_REQUESTS:String(concurrency)}});
+          {timeout:360000,windowsHide:true,maxBuffer:32768,env:{...process.env,LEARNUS_MAX_CONCURRENT_REQUESTS:String(concurrency),
+            LEARNUS_BENCH_ASSIGNMENT_INDEX:values['assignment-index']?'1':'0'}});
         timing=JSON.parse(stdout) as Timing;
       }catch{timing={error:'BENCH_LOGIN_FAILED'};}
-      samples.push({mode,run,timing});
+      samples.push({mode,run,concurrency,timing});
     }
   }
-  const row=(mode:BenchMode,run:string,timing:Timing)=>({mode,run,
+  const average=(profile:Timing['weeklyProfile'])=>profile?.requests?Math.round(profile.serviceMs/profile.requests):undefined;
+  const row=(mode:BenchMode,run:string,concurrency:number,timing:Timing,service=average(timing.weeklyProfile))=>({mode,run,concurrency,
     'weekly cache':timing.weeklyCache??'',
     'restart requests':timing.restartRequests??'',
+    'restart refresh requests':timing.restartRefreshRequests??'',
     'cold login ms':timing.coldMs??'—','warm login ms':timing.warmMs??'—',
     'cold through list_courses ms':timing.coursesMs??'—','cached list_courses ms':timing.cachedCoursesMs??'—',
     'cold weekly (empty disk) ms':timing.weeklyMs??'?','weekly after restart ms':timing.cachedWeeklyMs??'?',
+    'mean service ms/request':service??'',
     'peak concurrency':timing.peakConcurrency??'','final queue limit':timing.queueLimit??'','rate/server responses':timing.throttled??'',error:timing.error??''});
   const median=(values:number[])=>{
     const sorted=values.slice().sort((a,b)=>a-b),middle=Math.floor(sorted.length/2);
     return sorted.length?(sorted[Math.floor((sorted.length-1)/2)]+sorted[middle])/2:undefined;
   };
-  const medians=(['browser','http'] as const).map(mode=>{
-    const entries=samples.filter(sample=>sample.mode===mode).map(sample=>sample.timing);
+  const medians=concurrencies.flatMap(concurrency=>(['browser','http'] as const).flatMap(mode=>{
+    const entries=samples.filter(sample=>sample.mode===mode&&sample.concurrency===concurrency).map(sample=>sample.timing);
+    if(!entries.length)return [];
     const field=(key:keyof Milliseconds)=>median(entries.flatMap(item=>item[key]===undefined?[]:[item[key]]));
-    return row(mode,'median',{coldMs:field('coldMs'),warmMs:field('warmMs'),coursesMs:field('coursesMs'),
-      cachedCoursesMs:field('cachedCoursesMs'),weeklyMs:field('weeklyMs'),cachedWeeklyMs:field('cachedWeeklyMs')});
-  });
-  console.table([...samples.map(({mode,run,timing})=>row(mode,String(run),timing)),...medians]);
-  const stageRows=samples.flatMap(({mode,run,timing})=>{
+    return [row(mode,'median',concurrency,{coldMs:field('coldMs'),warmMs:field('warmMs'),coursesMs:field('coursesMs'),
+      cachedCoursesMs:field('cachedCoursesMs'),weeklyMs:field('weeklyMs'),cachedWeeklyMs:field('cachedWeeklyMs')},
+      median(entries.flatMap(timing=>average(timing.weeklyProfile)??[])))];
+  }));
+  console.table([...samples.map(({mode,run,concurrency,timing})=>row(mode,String(run),concurrency,timing)),...medians]);
+  const stageRows=samples.flatMap(({mode,run,concurrency,timing})=>{
     const profile=timing.weeklyProfile;
     if(!profile)return [];
-    const row=(stage:string,value:Omit<typeof profile,'stages'|'counts'>)=>({mode,run,stage,calls:value.calls,requests:value.requests,
+    const row=(stage:string,value:typeof profile.stages[string])=>({mode,run,concurrency,stage,calls:value.calls,requests:value.requests,
       'first start ms':Math.round(value.firstStartMs??0),'last finish ms':Math.round(value.lastFinishMs??value.elapsedMs),
       'total elapsed ms':Math.round(value.elapsedMs),'queue sum ms':Math.round(value.queueMs),
-      'max queue ms':Math.round(value.maxQueueMs),'service sum ms':Math.round(value.serviceMs)});
+      'max queue ms':Math.round(value.maxQueueMs),'service sum ms':Math.round(value.serviceMs),
+      'mean service ms/request':value.requests?Math.round(value.serviceMs/value.requests):''});
     return [row('weekly total',profile),...Object.entries(profile.stages)
       .sort(([,a],[,b])=>(a.firstStartMs??0)-(b.firstStartMs??0)).map(([name,stage])=>row(name,stage))];
   });
   if(stageRows.length)console.table(stageRows);
-  const decisions=samples.flatMap(({mode,run,timing})=>timing.weeklyProfile&&Object.keys(timing.weeklyProfile.counts).length?
-    [{mode,run,...timing.weeklyProfile.counts}]:[]);
+  const decisions=samples.flatMap(({mode,run,concurrency,timing})=>timing.weeklyProfile&&Object.keys(timing.weeklyProfile.counts).length?
+    [{mode,run,concurrency,...timing.weeklyProfile.counts,'recognized index headers':timing.weeklyProfile.assignmentIndexHeaders.join(', ')}]:[]);
   if(decisions.length)console.table(decisions);
-  const warnings=samples.flatMap(({mode,run,timing})=>timing.weeklyWarnings?.length?[{mode,run,warnings:timing.weeklyWarnings.join(', ')}]:[]);
+  const patterns=samples.flatMap(({mode,run,concurrency,timing})=>Object.entries(timing.requestsByPattern??{}).map(([pattern,requests])=>
+    ({mode,run,concurrency,pattern,requests,'duplicate GETs':timing.weeklyProfile?.duplicateGets[pattern]??0})));
+  if(patterns.length)console.table(patterns);
+  const attendance=samples.flatMap(({mode,run,concurrency,timing})=>Object.entries(timing.weeklyProfile?.attendanceRequests??{}).map(([requests,courses])=>
+    ({mode,run,concurrency,'report requests per course':Number(requests),courses})));
+  if(attendance.length)console.table(attendance);
+  const warnings=samples.flatMap(({mode,run,concurrency,timing})=>timing.weeklyWarnings?.length?[{mode,run,concurrency,warnings:timing.weeklyWarnings.join(', ')}]:[]);
   if(warnings.length)console.table(warnings);
   return samples.some(sample=>sample.timing.error)?1:0;
 }

@@ -1,7 +1,7 @@
 import type { APIRequestContext, APIResponse, BrowserContext } from 'playwright';
 import { LearnUsError } from '../errors.js';
 import { ORIGIN } from '../normalize.js';
-import { isLoginUrl } from '../parser/session.js';
+import { assertActiveSession, authenticatedHtml, extractSesskey, isLoginUrl, responseLanguage } from '../parser/session.js';
 
 export const SSO_ORIGIN = 'https://infra.yonsei.ac.kr';
 export const redirectStatuses = new Set([301,302,303,307,308]);
@@ -28,6 +28,9 @@ function cookieDomainAllowed(host:string,domain:string) {
 
 export class FetchSession implements DataContext {
   private readonly jar=new Map<string,SessionCookie>();
+  private locale?:Promise<string>;
+  private koreanKey?:string;
+  private localeRevision=0;
 
   constructor(private readonly fetcher:typeof fetch=fetch,cookies:SessionCookie[]=[]){
     for(const cookie of cookies){
@@ -117,8 +120,60 @@ export class FetchSession implements DataContext {
     throw new LearnUsError('ENDPOINT_UNAVAILABLE');
   }
 
+  pinKorean():Promise<string> {
+    return this.locale??=(async()=>{
+      const probe=async(path:string)=>{
+        const response=await this.data(ORIGIN+path,'GET');
+        try{
+          const html=await response.text();
+          assertActiveSession(response.status(),response.url(),html);
+          if(response.status()>=500||response.status()===429)throw new LearnUsError('NETWORK_ERROR');
+          if(response.ok()&&authenticatedHtml(html,response.url())&&responseLanguage(html,response.headers?.()['content-language'])==='ko')
+            return extractSesskey(html);
+        }finally{await response.dispose();}
+      };
+      for(const path of ['/my/','/']){
+        await probe(path+'?lang=ko');
+        const key=await probe(path);
+        if(key){
+          this.koreanKey=key;
+          this.localeRevision++;
+          return key;
+        }
+      }
+      throw new LearnUsError('LEARNUS_LOCALE_UNVERIFIED');
+    })().finally(()=>{this.locale=undefined;});
+  }
+
+  private async localizedData(value:string,method:'GET'|'POST',options?:RequestOptions):Promise<DataResponse> {
+    await this.locale;
+    const key=this.koreanKey;
+    if(!key)return this.data(value,method,options);
+    const revision=this.localeRevision;
+    const url=trustedUrl(value);
+    if(!url||url.origin!==ORIGIN)throw new LearnUsError('ENDPOINT_UNAVAILABLE');
+    if(url.searchParams.has('lang'))url.searchParams.set('lang','ko');
+    const read=()=>this.data(url.href,method,options);
+    const inKorean=async(response:DataResponse)=>{
+      if(!response.ok())return true;
+      const headers=response.headers?.(),type=headers?.['content-type']??'';
+      const html=/\b(?:html|text\/plain)\b/i.test(type)?await response.text():'';
+      const language=responseLanguage(html,headers?.['content-language']);
+      return !language||language==='ko';
+    };
+    const response=await read();
+    if(await inKorean(response))return response;
+    await response.dispose();
+    const restored=revision===this.localeRevision?await this.pinKorean():await(this.locale??this.koreanKey);
+    if(restored!==key)throw new LearnUsError('SESSION_EXPIRED');
+    const retry=await read();
+    if(await inKorean(retry))return retry;
+    await retry.dispose();
+    throw new LearnUsError('LEARNUS_LOCALE_UNVERIFIED');
+  }
+
   readonly request={
-    get:(url:string,options?:RequestOptions)=>this.data(url,'GET',options),
-    post:(url:string,options?:RequestOptions)=>this.data(url,'POST',options),
+    get:(url:string,options?:RequestOptions)=>this.localizedData(url,'GET',options),
+    post:(url:string,options?:RequestOptions)=>this.localizedData(url,'POST',options),
   };
 }

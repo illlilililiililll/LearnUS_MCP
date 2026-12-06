@@ -5,6 +5,7 @@ import type { Assignment } from '../models/Assignment.js';
 export type AssignmentIndexRow={cmid:number;title?:string;dueDate?:string;submissionStatus?:string;gradingStatus?:string;
   grade?:string;lastModified?:string;timeRemaining?:string};
 export type AssignmentIndex={rows:Map<number,AssignmentIndexRow>;completeSummary:boolean};
+type IndexInspection={index?:AssignmentIndex;headers:string[];reason?:'no table'|'header mismatch'|'row parse failed'};
 type Field=Exclude<keyof AssignmentIndexRow,'cmid'>;
 const aliases:Record<Field,RegExp>={
   title:/^(?:assignment(?: name)?|name|과제(?:명| 이름)?)$/i,
@@ -15,16 +16,22 @@ const aliases:Record<Field,RegExp>={
   lastModified:/^(?:last modified|최근 수정 일시|최종 수정 일시)$/i,
   timeRemaining:/^(?:time remaining|남은 시간)$/i,
 };
-export function parseAssignmentIndex(html:string):AssignmentIndex|undefined {
+export function parseAssignmentIndex(html:string):IndexInspection {
   const $=load(html);
-  for(const table of $('table').toArray()){
+  const tables=$('table').toArray(),headers=new Set<string>();
+  let reason:IndexInspection['reason']=tables.length?'header mismatch':'no table';
+  for(const table of tables){
     const rows=$(table).find('tr').filter((_,row)=>$(row).closest('table')[0]===table);
-    const header=rows.first().children('th,td').toArray();
-    const fields=header.map(cell=>(Object.keys(aliases) as Field[])
-      .find(field=>aliases[field].test(cleanText($(cell).text()).replace(/[:：]$/,''))));
+    const header=rows.first().children('th,td').toArray().map(cell=>cleanText($(cell).text()).replace(/[:：]$/,''));
+    const fields=header.map(label=>{
+      const field=(Object.keys(aliases) as Field[]).find(key=>aliases[key].test(label));
+      if(field)headers.add(label);
+      return field;
+    });
     if(!fields.includes('title')||!fields.includes('dueDate')||!fields.includes('submissionStatus'))continue;
     const known=fields.filter(Boolean);
     if(new Set(known).size!==known.length)continue;
+    if(known.length===Object.keys(aliases).length)reason='row parse failed';
     const results=new Map<number,AssignmentIndexRow>();
     let invalid=false;
     for(const row of rows.slice(1).toArray()){
@@ -50,8 +57,12 @@ export function parseAssignmentIndex(html:string):AssignmentIndex|undefined {
       if(!entry.title||!entry.submissionStatus)invalid=true;
       results.set(cmid,entry);
     }
-    if(!invalid&&results.size)return {rows:results,completeSummary:known.length===Object.keys(aliases).length};
+    if(!invalid&&results.size){
+      const completeSummary=known.length===Object.keys(aliases).length;
+      return {index:{rows:results,completeSummary},headers:[...headers],...(completeSummary?{}:{reason:'header mismatch'})};
+    }
   }
+  return {headers:[...headers],reason};
 }
 export function sameAssignmentIndexRow(index:AssignmentIndex,row:AssignmentIndexRow,detail:Assignment):boolean {
   return index.completeSummary&&!!row.dueDate&&detail.dueDateSource==='status'&&detail.dueDateConfidence==='high'&&

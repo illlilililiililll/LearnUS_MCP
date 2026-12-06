@@ -27,12 +27,12 @@ import { overviewInput, weeklyTasksInput, type WeeklyTasksInput, type Assignment
 import { load } from 'cheerio';
 import { announcementIdentity, assignmentIdentity, calendarEventIdentity, courseIdentity, dateTimestamp, dedupeBy, notificationIdentity, seoulTimestamp, learnUsUrl, shortCourseName } from '../normalize.js';
 import { DataRequestCoordinator, type LearnUsPerformanceMetrics, type RequestCategory } from './DataRequestCoordinator.js';
-import { getText } from './HttpText.js';
+import { getText, type HttpTextResponse } from './HttpText.js';
 import { AssignmentSubmission, type SubmissionInput } from './AssignmentSubmission.js';
 import { VideoPlayback } from './VideoPlayback.js';
 import type { PlaybackMode } from '../auth/SessionManager.js';
 import { defaultSettings, type SetupSettings } from '../setup/Settings.js';
-type ClientOptions={maxConcurrentRequests?:number;cacheEnabled?:boolean;now?:()=>number;settings?:SetupSettings;persistent?:{root:string;account:()=>string|undefined}};
+type ClientOptions={maxConcurrentRequests?:number;cacheEnabled?:boolean;assignmentIndex?:boolean;now?:()=>number;settings?:SetupSettings;persistent?:{root:string;account:()=>string|undefined}};
 type BoardScan={moduleId:string;pages:number;articles:number;attachments:number;status:'parsed'|'empty'|'unrecognized'|'unavailable'|'partial'};
 function optionalData(error:unknown):undefined {rethrowAuthError(error);return undefined;}
 async function settledData<T>(requests:Promise<T>[]):Promise<PromiseSettledResult<T>[]> {
@@ -68,8 +68,11 @@ export class LearnUsClient {
   private readonly disk?:DiskCache;
   private readonly account:()=>string|undefined;
   private readonly fresh=new AsyncLocalStorage<'force'|'revalidate'|undefined>();
+  private readonly overviewPages=new AsyncLocalStorage<{
+    courses:Map<string,Promise<HttpTextResponse>>;boards:Map<string,Promise<string>>;
+  }>();
   private mutation=0;
-  constructor(readonly auth: PlaywrightAuthManager,options:ClientOptions={}) {
+  constructor(readonly auth: PlaywrightAuthManager,private readonly options:ClientOptions={}) {
     this.settings=options.settings;
     this.account=options.persistent?.account??(()=>undefined);
     if(options.persistent&&options.cacheEnabled!==false&&process.env.LEARNUS_CACHE_ENABLED!=='0')this.disk=new DiskCache(options.persistent.root,options.now);
@@ -108,6 +111,7 @@ export class LearnUsClient {
     }
   }
   performanceMetrics():LearnUsPerformanceMetrics{return this.requests.snapshot();}
+  async finishWeeklyRefresh():Promise<void>{await this.disk?.finishRefreshes();}
   resetPerformanceMetrics():void{this.requests.reset();}
   resetEvaluationState(clearCaches=false):void{this.requests.reset();if(clearCaches){this.cache.clear();this.generalCache.clear();}}
   private checkId(id:string) {if(!learnusId.safeParse(id).success)throw new LearnUsError('PARSE_ERROR');}
@@ -120,7 +124,13 @@ export class LearnUsClient {
         try{const raw=JSON.parse(process.env.LEARNUS_COURSE_CONTEXT_OVERRIDES);const tags=raw[courseId]?.audienceTags;if(tags!==undefined){if(!Array.isArray(tags)||!tags.every(t=>typeof t==='string'))throw Error();override={audienceTags:tags};}}
         catch{throw new LearnUsError('PARSE_ERROR');}
       }
-      const html=await this.html(`/course/view.php?id=${courseId}`,true),now=Date.now();
+      const response=await this.courseResponse(courseId,true).catch(error=>{
+        if(error instanceof LearnUsError&&error.code==='ENDPOINT_UNAVAILABLE')
+          throw new LearnUsError('NETWORK_ERROR',error.httpStatus,error.retryAfterMs);
+        throw error;
+      });
+      if(!authenticatedHtml(response.text,response.url))throw new LearnUsError('PARSE_ERROR');
+      const html=response.text,now=Date.now();
       const snapshot=parseCourseContextSnapshot(html,courseId,override,now);
       const {evidence}=snapshot;
       if(!semesterApplies(courseId,evidence.courseName)||evidence.explicit)
@@ -197,9 +207,7 @@ export class LearnUsClient {
     const boards=[...new Set([...inline.moduleIds,...activities.filter(activity=>activity.type==='ubboard').map(activity=>activity.id)])];
     for(let offset=0;offset<boards.length;offset+=3){
       const pages=await Promise.all(boards.slice(offset,offset+3).map(async moduleId=>{
-        const url=`${ORIGIN}/mod/ubboard/view.php?id=${moduleId}`;
-        const page=await this.dataRequest('announcement','GET',url,undefined,
-          async()=>this.coursemos.getBoard(await this.auth.session.getDataContext(),moduleId),true,true).catch(optionalData);
+        const page=await this.boardHtml(moduleId,0).catch(optionalData);
         return page?parseAnnouncements(page,moduleId,courseId).items.flatMap(item=>item.createdAt?[item.createdAt]:[]):[];
       }));
       dates.push(...pages.flat());
@@ -432,7 +440,30 @@ export class LearnUsClient {
     },true,authenticated);
   }
   private async courseHtml(courseId:string,authenticated=false):Promise<string>{
-    return this.dataRequest('page','GET',`${ORIGIN}/course/view.php?id=${courseId}`,undefined,async()=>this.coursemos.getCourseHtml(await this.auth.session.getDataContext(),courseId),true,authenticated);
+    return (await this.courseResponse(courseId,authenticated)).text;
+  }
+  private courseResponse(courseId:string,authenticated:boolean):Promise<HttpTextResponse>{
+    const url=`${ORIGIN}/course/view.php?id=${courseId}`;
+    return this.overviewPage(this.overviewPages.getStore()?.courses,courseId,'course page reused',()=>
+      this.dataRequest('page','GET',url,undefined,
+        async()=>this.coursemos.getCourseResponse(await this.auth.session.getDataContext(),courseId),true,authenticated));
+  }
+  private boardHtml(moduleId:string,page:number):Promise<string>{
+    const url=`${ORIGIN}/mod/ubboard/view.php?id=${moduleId}${page?`&page=${page}`:''}`;
+    return this.overviewPage(this.overviewPages.getStore()?.boards,`${moduleId}:${page}`,'board page reused',()=>
+      this.dataRequest('announcement','GET',url,undefined,
+        async()=>this.coursemos.getBoard(await this.auth.session.getDataContext(),moduleId,page),true,true));
+  }
+  private overviewPage<T>(pages:Map<string,Promise<T>>|undefined,id:string,metric:string,read:()=>Promise<T>):Promise<T>{
+    const key=`${this.auth.session.generation}:${id}`;
+    const existing=pages?.get(key);
+    if(existing){this.requests.count(metric);return existing;}
+    const page=read();
+    if(pages){
+      pages.set(key,page);
+      void page.catch(()=>{if(pages.get(key)===page)pages.delete(key);});
+    }
+    return page;
   }
   async upcoming(input: UpcomingInput): Promise<UpcomingResult> {
     const parsed = upcomingInput.safeParse(input);
@@ -590,13 +621,14 @@ export class LearnUsClient {
   private async assignmentIndex(courseId:number):Promise<AssignmentIndex|undefined> {
     return this.requests.stage('assignment index',async()=>{
       try{
-        const parsed=parseAssignmentIndex(await this.html('/mod/assign/index.php?id='+courseId));
-        if(parsed)this.requests.count('assignment index parsed');
-        if(!parsed?.completeSummary)this.requests.count('assignment index fallback');
-        return parsed;
+        const {index,headers,reason}=parseAssignmentIndex(await this.html('/mod/assign/index.php?id='+courseId));
+        this.requests.recordAssignmentIndexHeaders(headers);
+        if(reason)this.requests.count('assignment index fallback: '+reason);
+        if(index)this.requests.count('assignment index parsed');
+        return index;
       }catch(error){
         rethrowAuthError(error);
-        this.requests.count('assignment index fallback');
+        this.requests.count('assignment index fallback: request failed');
       }
     });
   }
@@ -671,7 +703,7 @@ export class LearnUsClient {
           requests++;
           try {
             boardRequestCount++;
-            const html = await this.dataRequest('announcement','GET',`${ORIGIN}/mod/ubboard/view.php?id=${moduleId}${page?`&page=${page}`:''}`,undefined,async()=>this.coursemos.getBoard(await this.auth.session.getDataContext(),moduleId,page),true,true);
+            const html = await this.boardHtml(moduleId,page);
             const result = parseAnnouncements(html,moduleId,sourceCourseId,page);
             if (result.warnings.includes('NO_ANNOUNCEMENTS_FOUND')) emptyBoards++;
             if(result.warnings.includes('ANNOUNCEMENT_STRUCTURE_UNRECOGNIZED'))parserMismatchCount++;
@@ -752,16 +784,18 @@ export class LearnUsClient {
   async getOverview(input:OverviewInput={},weekly=false,includeCompleted=true):Promise<LearnUsOverview> {
     const refresh=input.refresh===true;
     return this.requests.tool(weekly?'get_weekly_tasks':'get_overview',async()=>{
-      const load=()=>this.fresh.run(refresh?'force':undefined,()=>this.loadOverview(input,weekly,includeCompleted));
+      const load=(revalidate=false)=>this.overviewPages.run({courses:new Map(),boards:new Map()},()=>
+        this.fresh.run(revalidate?'revalidate':refresh?'force':undefined,()=>this.loadOverview(input,weekly,includeCompleted)));
       const account=this.account();
       if(!weekly||!account||!this.disk||this.settings?.get('cacheTtlSeconds')===0)return load();
       const {refresh:ignored,...filters}=input;
       void ignored;
       const key='weekly:'+seoulTimestamp(Date.now()).slice(0,10)+':'+JSON.stringify([filters,includeCompleted,process.env.LEARNUS_COURSE_CONTEXT_OVERRIDES??'']);
       const result=await this.disk.get(account,key,{freshMs:2*60000,maxAgeMs:5*60000,refresh,revalidateOnFirstRead:true},async background=>
-        background?this.requests.tool('cache_revalidation',()=>this.fresh.run('revalidate',()=>this.loadOverview(input,weekly,includeCompleted)),true):load(),
+        background?this.requests.tool('cache_revalidation',()=>load(true),true):load(),
         value=>!value.warnings.some(warning=>/UNAVAILABLE|_PARTIAL|STRUCTURE_UNRECOGNIZED/.test(warning)),()=>this.account()===account);
       if(this.account()!==account)throw new LearnUsError('AUTH_REQUIRED');
+      if(result.cachedAt)this.requests.cacheHit('weekly');
       return {...result.value,...(result.cachedAt?{cachedAt:result.cachedAt,...(result.stale?{stale:true}:{})}:{})};
     });
   }
@@ -832,7 +866,7 @@ export class LearnUsClient {
       const counts=new Map<number,number>();
       for(const ref of values)counts.set(ref.courseId,(counts.get(ref.courseId)??0)+1);
       const indexes=new Map<number,Promise<AssignmentIndex|undefined>>();
-      if(weekly&&this.disk&&this.account()&&this.settings?.get('cacheTtlSeconds')!==0)
+      if(weekly&&this.options.assignmentIndex&&this.disk&&this.account()&&this.settings?.get('cacheTtlSeconds')!==0)
         for(const [courseId,count] of counts)if(count>=3)indexes.set(courseId,this.assignmentIndex(courseId));
       const upcoming=await upcomingTask;
       const inRange=new Set((upcoming?.events??[]).flatMap(event=>event.module==='assign'&&event.cmid?[event.cmid]:[]));
@@ -879,6 +913,7 @@ export class LearnUsClient {
     }):Promise.resolve(undefined);
     const attendanceTask=options.includeLearning?Promise.all([coursesTask,upcomingTask]).then(([listed,calendar])=>{
       const ids=options.courseId?[options.courseId]:(listed?.courses??[]).map(course=>course.id);
+      for(const id of ids)this.requests.recordAttendanceCourse(String(id));
       return this.requests.stage('attendance reports',async()=>({ids,reports:await settledData(
         ids.map(id=>this.getVideoAttendance({courseId:String(id)},calendar?.events??[])))}));
     }):Promise.resolve(undefined);

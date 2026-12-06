@@ -5,27 +5,39 @@
       "networkRequests": 2,
       "reason": "One dashboard request and one course page request to verify the course semester."
     },
+    "learnus_get_overview:default": {
+      "coalescedRequests": 1,
+      "reason": "Course and board page reuse within the overview is counted separately from in-flight request coalescing."
+    },
+    "learnus_get_overview:with-notifications": {
+      "coalescedRequests": 1,
+      "reason": "Course and board page reuse within the overview is counted separately from in-flight request coalescing."
+    },
     "learnus_get_overview:course-scoped": {
       "networkRequests": 6,
-      "coalescedRequests": 2,
+      "coalescedRequests": 0,
       "peakConcurrentRequests": 3,
       "reason": "Activities and attendance overlap while sharing the course page."
     },
     "learnus_get_overview:with-learning": {
       "networkRequests": 6,
-      "coalescedRequests": 3,
+      "coalescedRequests": 1,
       "peakConcurrentRequests": 3,
       "reason": "Activity, announcement and attendance stages overlap and share the course page."
     },
     "learnus_get_weekly_tasks:default": {
       "networkRequests": 6,
-      "coalescedRequests": 3,
+      "coalescedRequests": 1,
       "peakConcurrentRequests": 3,
       "reason": "Weekly restores assignment details and announcement boards to establish the same output as the baseline."
     },
+    "learnus_get_overview:concurrent-3": {
+      "coalescedRequests": 11,
+      "reason": "Course and board page reuse within the overview is counted separately from in-flight request coalescing."
+    },
     "learnus_get_weekly_tasks:concurrent-3": {
       "networkRequests": 6,
-      "coalescedRequests": 13,
+      "coalescedRequests": 11,
       "peakConcurrentRequests": 3,
       "reason": "Weekly restores assignment details and announcement boards to establish the same output as the baseline."
     }

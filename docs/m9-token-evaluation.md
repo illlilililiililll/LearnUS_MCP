@@ -13,17 +13,17 @@
 
 - Tool count: 21
 - Before: 23795 bytes
-- After: 26333 bytes
-- Reduction: -2538 bytes
-- Description bytes: 9925 → 7705
-- Schema bytes: 10594 → 14280
+- After: 26484 bytes
+- Reduction: -2689 bytes
+- Description bytes: 9925 → 7819
+- Schema bytes: 10594 → 14317
 
 Largest current definitions (description text is intentionally omitted):
 
 | Tool | Before | After | Reduction | Description | Schema |
 | --- | --- | --- | --- | --- | --- |
 | learnus_get_overview | 3754 | 3569 | 185 | 640 | 2725 |
-| learnus_get_weekly_tasks | 2890 | 2972 | -82 | 879 | 1885 |
+| learnus_get_weekly_tasks | 2890 | 3123 | -233 | 993 | 1922 |
 | learnus_upcoming | 2732 | 2455 | 277 | 380 | 1875 |
 | learnus_watch_video | — | 1416 | — | 258 | 953 |
 | learnus_prepare_assignment_submission | — | 1356 | — | 461 | 674 |
@@ -44,7 +44,7 @@ Largest current definitions (description text is intentionally omitted):
 | learnus_get_overview | with-notifications | 1081 | 1241 | -160 | 1416 | 1 | 0 | longText |
 | learnus_get_overview | with-learning | 1306 | 1436 | -130 | 1667 | 1 | 0 | url |
 | learnus_get_overview | course-scoped | 1306 | 1437 | -131 | 1668 | 1 | 0 | url |
-| learnus_get_weekly_tasks | default | 1306 | 1421 | -115 | 1650 | 1 | 0 | url |
+| learnus_get_weekly_tasks | default | 1306 | 1436 | -130 | 1667 | 1 | 0 | url |
 | learnus_list_videos | default | 484 | 468 | 16 | 577 | 1 | 0 | semantics |
 | learnus_get_video_attendance | default | — | 626 | — | 757 | 1 | 0 | semantics |
 | learnus_get_learning_overview | default | — | 1246 | — | 1463 | 1 | 0 | semantics |
@@ -97,7 +97,7 @@ All measurements use the MCP tools/call path. Result bytes measure parsed JSON; 
 
 ## Duplicate / Empty Field Analysis
 
-- Weekly empty/null/empty-container fields: 4
+- Weekly empty/null/empty-container fields: 5
 - Overview repeated canonical identity occurrences: 2
 - Overview URL bytes: 112 across 2 URLs
 - Public internal/debug fields remaining across measured results: 0
@@ -129,17 +129,20 @@ The table above compares the stored pre-optimization synthetic baseline with the
 | Tool | Requests | Coalesced | Peak | Before requests/coalesced/peak |
 | --- | --- | --- | --- | --- |
 | learnus_get_course | 1 | 2 | 1 | 1/2/1 |
-| learnus_get_overview | 5 | 12 | 2 | 5/12/2 |
-| learnus_get_weekly_tasks | 6 | 13 | 3 | 7/12/2 |
+| learnus_get_overview | 5 | 11 | 2 | 5/12/2 |
+| learnus_get_weekly_tasks | 6 | 11 | 3 | 7/12/2 |
 
 Network requests, coalescing and peak concurrency are checked against the stored expectations. The following cases have updated request counts for current behavior.
 
 | Tool and variant | Expected requests | Reason |
 | --- | --- | --- |
 | learnus_list_courses:default | 2 | One dashboard request and one course page request to verify the course semester. |
+| learnus_get_overview:default | — | Course and board page reuse within the overview is counted separately from in-flight request coalescing. |
+| learnus_get_overview:with-notifications | — | Course and board page reuse within the overview is counted separately from in-flight request coalescing. |
 | learnus_get_overview:course-scoped | 6 | Activities and attendance overlap while sharing the course page. |
 | learnus_get_overview:with-learning | 6 | Activity, announcement and attendance stages overlap and share the course page. |
 | learnus_get_weekly_tasks:default | 6 | Weekly restores assignment details and announcement boards to establish the same output as the baseline. |
+| learnus_get_overview:concurrent-3 | — | Course and board page reuse within the overview is counted separately from in-flight request coalescing. |
 | learnus_get_weekly_tasks:concurrent-3 | 6 | Weekly restores assignment details and announcement boards to establish the same output as the baseline. |
 
 ## Structured Content Audit

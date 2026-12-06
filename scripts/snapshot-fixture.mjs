@@ -33,13 +33,11 @@ function response(url,text,status=200){return {status:()=>status,ok:()=>status>=
 
 export async function fixtureSnapshot(dist,edge=false){
   const module=name=>import(pathToFileURL(path.join(path.resolve(dist),name)).href);
-  const [{PlaywrightAuthManager},{LearnUsClient},{createServer},{Setup},{SetupSettings}]=await Promise.all([
-    module('auth/PlaywrightAuthManager.js'),module('client/LearnUsClient.js'),module('tools/index.js'),module('setup/Setup.js'),module('setup/Settings.js'),
+  const [{PlaywrightAuthManager},{SessionManager},{LearnUsClient},{createServer},{Setup},{SetupSettings}]=await Promise.all([
+    module('auth/PlaywrightAuthManager.js'),module('auth/SessionManager.js'),module('client/LearnUsClient.js'),module('tools/index.js'),module('setup/Setup.js'),module('setup/Settings.js'),
   ]);
-  const auth=new PlaywrightAuthManager({getCredentials:async()=>{throw new Error('Unexpected fixture login');}});
-  auth.session.sesskey='fixture';
-  Object.defineProperty(auth.session,'active',{value:true});
-  auth.ensureAuthenticated=async()=>{};
+  const httpSession=typeof SessionManager.prototype.newDataSession==='function';
+  let language=httpSession?'en':'ko';
   const requests={get:async(url)=>{
     const {pathname,searchParams}=new URL(url),id=searchParams.get('id'),article=searchParams.get('bwid');
     if(pathname==='/'||pathname==='/my/')return response(url,marker+'<li><a href="/course/view.php?id=7">'+title+'</a></li><li><a href="/course/view.php?id=8">학기 근거 비교</a></li>');
@@ -47,21 +45,46 @@ export async function fixtureSnapshot(dist,edge=false){
     if(pathname==='/mod/assign/view.php'){
       if(edge&&id==='31')return response(url,marker+'Missing activity',404);
       return response(url,marker+'<main><h2>과제 '+id+'</h2><div id="intro">한국어 과제 안내. <a href="/pluginfile.php/100/mod_assign/introattachment/0/reading.pdf?forcedownload=1">첨부</a></div><table>'+
-        '<tr><th>Due date</th><td><time datetime="'+due[id]+'"></time></td></tr><tr><th>Submission status</th><td>'+(id==='15'?'Submitted for grading':'Not submitted')+'</td></tr>'+
-        '<tr><th>Grading status</th><td>'+(id==='15'?'Graded':'Not graded')+'</td></tr></table></main>');
+        '<tr><th>Due date</th><td><time datetime="'+due[id]+'"></time></td></tr><tr><th>Submission status</th><td>'+
+        (id==='15'?(language==='ko'?'제출 완료':'Submitted for grading'):(language==='ko'?'미제출':'Not submitted'))+'</td></tr>'+
+        '<tr><th>Grading status</th><td>'+(language==='ko'?'채점되지 않음':'Not graded')+'</td></tr>'+
+        (language==='en'?'<tr><th>Time remaining</th><td>1 day 23 hours</td></tr>':'')+'</table></main>');
     }
     if(pathname==='/mod/quiz/view.php')return response(url,marker+'<main class="quizinfo"><div>Opens: 2026-09-14 09:00</div><div>Closes: 2026-09-21 23:59</div><p>No attempts have been made</p></main>');
-    if(pathname==='/mod/ubboard/view.php')return response(url,marker+board);
+    if(pathname==='/mod/ubboard/view.php')return response(url,marker+(language==='ko'?board:board.replace('2026-09-10','Thursday, 10 September')));
     if(pathname==='/mod/ubboard/article.php')return response(url,marker+'<article><h2>공식 공지 '+article+'</h2><div class="article-content">누락 없이 보존해야 하는 한국어 본문입니다.</div><time datetime="2026-09-09T10:30:00+09:00"></time>'+
       '<div class="attachments"><a href="/pluginfile.php/100/mod_ubboard/attachment/4/notice.pdf?forcedownload=1">공지 파일</a></div></article>');
-    if(pathname==='/report/ubcompletion/progress.php'&&edge)return response(url,marker+'<a href="/report/ubcompletion/user_progress_a.php?id='+id+'">Attendance report</a>');
+    if(pathname==='/report/ubcompletion/progress.php'&&edge)return response(url,marker+
+      '<a href="/report/ubcompletion/user_progress_a.php?id='+id+'">Attendance report</a>'+
+      '<a href="/report/ubcompletion/user_progress_a.php?lang=ko&amp;id='+id+'">Same report</a>');
     if(pathname.startsWith('/report/'))return response(url,marker+report);
     if(pathname==='/mod/ubfile/view.php')return response(url,marker+'<a href="/pluginfile.php/100/mod_ubfile/attachment/0/course.pdf?forcedownload=1">자료</a>');
     return response(url,marker+'<main></main>',404);
   },post:async(url,opts)=>response(url,opts.form?
     '<div class="media-lists"><a class="media unread" data-id="91" href="/mod/assign/view.php?id=11"><div class="media-body"><div class="text-title">과제 알림</div><small>2026-09-10</small></div></a></div>':
     JSON.stringify([{error:false,data:{events:event}}]))};
-  auth.session.getContext=auth.session.getDataContext=async()=>({request:requests});
+  const fetcher=async(url,init)=>{
+    const {pathname,searchParams}=url;
+    if(pathname==='/passni/sso/spLogin2.php'){
+      language='en';
+      return new Response(null,{status:302,headers:{location:'/'}});
+    }
+    if(pathname==='/my/'&&searchParams.get('lang')==='ko')language='ko';
+    if(init.method==='POST'){
+      const item=await requests.post(url.href,{form:init.body instanceof URLSearchParams});
+      return new Response(await item.text(),{status:item.status()});
+    }
+    const item=await requests.get(url.href);
+    return new Response('<html lang="'+language+'">'+await item.text()+'</html>',{status:item.status(),headers:{'content-type':'text/html'}});
+  };
+  const auth=new PlaywrightAuthManager({getCredentials:async()=>({id:'fixture',password:'fixture'})},
+    new SessionManager(undefined,fetcher),undefined,()=> 'http',false);
+  if(!httpSession){
+    auth.session.sesskey='fixture';
+    Object.defineProperty(auth.session,'active',{value:true});
+    auth.ensureAuthenticated=async()=>{};
+    auth.session.getContext=async()=>({request:requests});
+  }
   const settings=new SetupSettings(path.resolve('fixture-profile-placeholder.env'),{LEARNUS_ID:'fixture',LEARNUS_PASSWORD:'fixture'});
   const server=createServer(new LearnUsClient(auth),new Setup(settings,auth));
   const client=new Client({name:'snapshot-fixture',version:'1'});
@@ -70,7 +93,7 @@ export async function fixtureSnapshot(dist,edge=false){
     await server.connect(left);
     await client.connect(right);
     return await captureSnapshot(client,range);
-  }finally{await client.close();await server.close();}
+  }finally{await client.close();await server.close();await auth.close();}
 }
 
 export async function compareFixtures(baseline,current){

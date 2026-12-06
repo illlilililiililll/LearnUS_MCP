@@ -33,6 +33,8 @@ export class CoursemosClient {
       if(!owners.length||owners.some(owner=>owner!==courseId)||
         [...params].some(([key,value])=>params.getAll(key).length>1||
           (key==='lang'?!/^(?:ko|en)$/.test(value):!['id','courseid','course','userid','user','group','page'].includes(key)||!/^\d+$/.test(value))))return;
+      if(destination.searchParams.get('lang')==='ko')destination.searchParams.delete('lang');
+      destination.searchParams.sort();
       links.add(destination.href);
     };
     $('a[href],iframe[src],[data-src],[data-url],[data-href],option[value]').each((_,node)=>{
@@ -48,8 +50,10 @@ export class CoursemosClient {
   defaultCompletionReportLinks(courseId:string):string[] {
     return ['user_progress_a.php','user_progress.php'].map(page=>`${ORIGIN}/report/ubcompletion/${page}?id=${id(courseId)}`);
   }
-  async getCourseHtml(context: DataContext, courseId: string): Promise<string> {
-    return readResponse(await getText(context,`${ORIGIN}/course/view.php?id=${id(courseId)}`));
+  async getCourseResponse(context: DataContext, courseId: string): Promise<HttpTextResponse> {
+    const response=await getText(context,`${ORIGIN}/course/view.php?id=${id(courseId)}`);
+    await readResponse(response);
+    return response;
   }
   async getQuizView(context: DataContext, quizId: string): Promise<string> {
     return readResponse(await getText(context,ORIGIN+'/mod/quiz/view.php?id='+id(quizId)));

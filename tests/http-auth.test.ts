@@ -48,6 +48,7 @@ type Variant='ok'|'legacy'|'emptyFlag'|'hiddenHelp'|'relayFlag'|'password'|'capt
 
 function fixture(variant:Variant='ok',mode:'auto'|'http'='auto',fallback=mode==='auto'){
   let loggedIn=false;
+  let language='en';
   const fetcher=vi.fn<typeof fetch>(async(input,init)=>{
     const url=new URL(String(input)),path=url.pathname,headers=new Headers(init?.headers);
     const posted=new URLSearchParams(String(init?.body??''));
@@ -55,8 +56,11 @@ function fixture(variant:Variant='ok',mode:'auto'|'http'='auto',fallback=mode===
     switch(path){
       case '/':
         if(url.searchParams.has('lang'))expect(headers.has('cookie')).toBe(false);
-        return url.searchParams.has('lang')?html('Home',{'set-cookie':'MoodleSession=fixture-home; Path=/; Secure; HttpOnly'}):html(loggedIn?dashboard:'Logged out');
-      case '/my/':return html(dashboard);
+        return url.searchParams.has('lang')?html('Home',{'set-cookie':'MoodleSession=fixture-home; Path=/; Secure; HttpOnly'}):html(loggedIn?`<html lang="${language}">${dashboard}</html>`:'Logged out');
+      case '/my/':
+        expect(headers.get('cookie')).toBe('MoodleSession=fixture-authenticated');
+        if(url.searchParams.get('lang')==='ko')language='ko';
+        return html(`<html lang="${language}">${dashboard}</html>`);
       case '/passni/sso/spLogin2.php':
         expect(headers.get('cookie')).toBe('MoodleSession=fixture-home');
         if(variant==='externalRedirect'||variant==='insecureRedirect')
@@ -114,13 +118,14 @@ function fixture(variant:Variant='ok',mode:'auto'|'http'='auto',fallback=mode===
         return html(callbackPage);
       case '/passni/spLoginProcess.php':
         loggedIn=true;
+        language='en';
         return html('<script>location.href="/";</script>',{'set-cookie':'MoodleSession=fixture-authenticated; Path=/; Secure'});
       default:throw Error('UNEXPECTED_FIXTURE_REQUEST');
     }
   });
   const session=new SessionManager(undefined,fetcher);
   const auth=new PlaywrightAuthManager({getCredentials:async()=>credentials},session,()=>true,()=>mode,fallback);
-  return {auth,session,fetcher};
+  return {auth,session,fetcher,switchToEnglish:()=>{language='en';}};
 }
 
 it.each(['ok','legacy','emptyFlag','hiddenHelp','relayFlag','jsEntry','sparseForm','formOwner'] as const)('logs in and reads courses without Chromium (%s)',async variant=>{
@@ -130,10 +135,10 @@ it.each(['ok','legacy','emptyFlag','hiddenHelp','relayFlag','jsEntry','sparseFor
   expect(cold[0]).toMatchObject({authenticated:true,loginMode:'http',lastLoginDurationMs:expect.any(Number)});
   expect(cold[0].httpLogin).toEqual({stage:'learnus',reason:'authenticated',attempt:'cold',httpStatuses:{
     entry:[200,200],sso_form:[200],auth_post:[200],relay:variant==='legacy'?[200,200]:[200],callback:[200],learnus:[200],
-  },response:{contentType:'text/plain',bodyBytes:Buffer.byteLength(dashboard)}});
+  },response:{contentType:'text/plain',bodyBytes:Buffer.byteLength(`<html lang="en">${dashboard}</html>`)}});
   expect(session.generation).toBe(1);
   expect(session.sesskey).toBe('fixture-key');
-  expect(fetcher.mock.calls.map(([url])=>new URL(String(url)).pathname)).not.toContain('/my/');
+  expect(fetcher.mock.calls.slice(-2).map(([url])=>new URL(String(url)).pathname+new URL(String(url)).search)).toEqual(['/my/?lang=ko','/my/']);
   expect(await new LearnUsClient(auth).listCourses()).toMatchObject({courses:[{id:7}]});
   expect(new Headers(fetcher.mock.calls.at(-1)?.[1]?.headers).get('cookie')).toBe('MoodleSession=fixture-authenticated');
   await auth.ensureAuthenticated(1);
@@ -142,6 +147,25 @@ it.each(['ok','legacy','emptyFlag','hiddenHelp','relayFlag','jsEntry','sparseFor
   expect(browser).not.toHaveBeenCalled();
   expect(JSON.stringify(auth.loginDiagnostics)).not.toMatch(/synthetic|fixture/);
   await auth.close();
+});
+
+it('restores Korean before returning a read after the server changes language',async()=>{
+  const {auth,session,fetcher,switchToEnglish}=fixture('ok','http');
+  await auth.ensureAuthenticated();
+  switchToEnglish();
+  const data=await session.getDataContext();
+  const results=await Promise.all([data.request.get(ORIGIN+'/'),data.request.get(ORIGIN+'/')]);
+  for(const result of results)expect(await result.text()).toContain('<html lang="ko">');
+  expect(fetcher.mock.calls.filter(([url])=>new URL(String(url)).search==='?lang=ko'&&new URL(String(url)).pathname==='/my/')).toHaveLength(2);
+  await auth.close();
+});
+
+it('rejects a language change that only appears on the explicit language URL',async()=>{
+  const data=new FetchSession(async input=>{
+    const url=new URL(String(input)),locale=url.searchParams.has('lang')?'ko':'en';
+    return html(`<html lang="${locale}">${dashboard}</html>`);
+  });
+  await expect(data.pinKorean()).rejects.toMatchObject({code:'LEARNUS_LOCALE_UNVERIFIED'});
 });
 
 it.each([
@@ -196,7 +220,8 @@ it('exposes only the stage, enum and response statuses for a blocked transfer',a
 it('sends the captured browser navigation headers with referrers scoped to the destination origin',async()=>{
   const {auth,fetcher}=fixture();
   await auth.ensureAuthenticated();
-  const calls=fetcher.mock.calls.map(([,init])=>({method:init?.method,headers:new Headers(init?.headers)}));
+  const calls=fetcher.mock.calls.filter(([url])=>new URL(String(url)).pathname!=='/my/')
+    .map(([,init])=>({method:init?.method,headers:new Headers(init?.headers)}));
   for(const {headers} of calls){
     expect(headers.get('user-agent')).toMatch(/Chrome\/152\.0\.0\.0 Safari\/537\.36$/);
     expect(headers.get('accept')).toContain('application/xhtml+xml,application/xml;q=0.9');
