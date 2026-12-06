@@ -16,6 +16,8 @@ const rules = [
 ];
 const privatePath = /(?:^|\/)(?:\.env(?:\.[^/]+)?|storageState[^/]*\.json|cookies[^/]*\.json|browser-profiles?)(?:\/|$)|\.har$/i;
 const placeholder = /^(?:|\s*#.*|["']{2}|<[^>]+>|\$[\w{].*|(?:your|example|sample|placeholder|dummy|fake|fixture|test)(?:[-_ ].*)?|\*+)$/i;
+// Test fixtures name their fake session values (MoodleSession=fixture-...); real session IDs are random.
+const fixtureCookie = /^(?:fixture|synthetic|example|sample|dummy|fake|test)(?:[-_.]|$)/i;
 const findings = new Set();
 const seen = new Map();
 
@@ -23,7 +25,12 @@ function check(label, file, bytes) {
   if (privatePath.test(file) && !file.endsWith('/.env.example') && file !== '.env.example') findings.add(`${label} PRIVATE_ARTIFACT ${file}`);
   if (!bytes || bytes.includes(0) || file === 'scripts/scan-release-secrets.mjs') return;
   const text = bytes.toString('utf8');
-  for (const [rule, expression] of rules) if (expression.test(text)) findings.add(`${label} ${rule} ${file}`);
+  for (const [rule, expression] of rules) {
+    if (rule === 'SESSION_COOKIE') {
+      const values = [...text.matchAll(new RegExp(expression.source, 'g'))].map(([match]) => match.slice(match.indexOf('=') + 1));
+      if (values.some(value => !fixtureCookie.test(value))) findings.add(`${label} ${rule} ${file}`);
+    } else if (expression.test(text)) findings.add(`${label} ${rule} ${file}`);
+  }
   if (!file.startsWith('tests/') && !file.startsWith('.github/workflows/')) {
     for (const [, value] of text.matchAll(/^[\t ]*(?:export[\t ]+)?LEARNUS_(?:ID|PASSWORD)[\t ]*=[\t ]*([^\r\n]*)/gm)) {
       if (!placeholder.test(value.replace(/^(['"])(.*)\1$/, '$2').trim()) && !value.startsWith('`')) {
