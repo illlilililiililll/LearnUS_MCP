@@ -30,13 +30,13 @@ Node.js(22.19 이상)와 Chrome·Edge는 설치 스크립트가 확인합니다.
 **Windows** — 시작 메뉴에서 PowerShell을 열고 실행:
 
 ```powershell
-$installer = Join-Path $env:TEMP 'learnus-install.ps1'; curl.exe -fL https://github.com/illlilililiililll/LearnUS_MCP/releases/download/v0.2.0/install.ps1 -o $installer; if ($LASTEXITCODE -eq 0) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer }
+$installer = Join-Path $env:TEMP 'learnus-install.ps1'; curl.exe -fL https://github.com/illlilililiililll/LearnUS_MCP/releases/download/v0.2.1/install.ps1 -o $installer; if ($LASTEXITCODE -eq 0) { powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer }
 ```
 
 **macOS · Linux** — 터미널에서 실행:
 
 ```bash
-installer="$(mktemp)" && curl -fL https://github.com/illlilililiililll/LearnUS_MCP/releases/download/v0.2.0/install.sh -o "$installer" && sh "$installer"
+installer="$(mktemp)" && curl -fL https://github.com/illlilililiililll/LearnUS_MCP/releases/download/v0.2.1/install.sh -o "$installer" && sh "$installer"
 ```
 
 설치 스크립트는 다음 순서로 진행됩니다.
