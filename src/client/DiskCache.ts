@@ -82,7 +82,8 @@ export class DiskCache {
   }
   private async touch(file:string) {
     const info=await linkFree(file);
-    if(info?.isFile())await utimes(file,new Date(this.now()),info.mtime).catch(()=>undefined);
+    // mtime marks the last use: reading a file can move atime on relatime/APFS volumes, but never mtime.
+    if(info?.isFile())await utimes(file,info.atime,new Date(this.now())).catch(()=>undefined);
   }
   async get<T extends object>(account:string,key:string,policy:Policy,load:(background:boolean,previous?:T)=>Promise<T>,
     keep:(value:T)=>boolean=()=>true,current=()=>true):Promise<Result<T>> {
@@ -137,7 +138,7 @@ export class DiskCache {
       if(!entry||courseIds&&entry.courseId!==undefined&&!courseIds.has(entry.courseId)){
         await unlink(file).catch(()=>undefined);return;
       }
-      return {file,size:info.size,lastUsed:Math.max(info.atimeMs,entry.storedAt)};
+      return {file,size:info.size,lastUsed:Math.max(info.mtimeMs,entry.storedAt)};
     }));
     const active=rows.filter(row=>row!==undefined).sort((a,b)=>a.lastUsed-b.lastUsed||a.file.localeCompare(b.file));
     let size=active.reduce((sum,row)=>sum+row.size,0),count=active.length;

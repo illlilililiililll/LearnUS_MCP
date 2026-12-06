@@ -128,7 +128,9 @@ $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier])
 $other=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object {
   $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -ne $sid.Value
 })
-$open=$owner.Value -ne $sid.Value -or $other.Count -ne 0
+$elevated=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$ownerOk=$owner.Value -eq $sid.Value -or ($elevated -and $owner.Value -eq 'S-1-5-32-544')
+$open=-not $ownerOk -or $other.Count -ne 0
 if ($env:LEARNUS_ACL_WRITE -eq '1' -and ($open -or !$acl.AreAccessRulesProtected)) { exit 1 }
 if ($open) {
   'OPEN'
@@ -149,7 +151,10 @@ export async function privateCacheDirectory(directory:string) {
   await mkdir(directory,{recursive:true,mode:0o700});
   const info=await lstat(directory);
   const canonical=(value:string)=>process.platform==='win32'?value.toLowerCase():value;
-  if(!info.isDirectory()||info.isSymbolicLink()||canonical(await realpath(directory))!==canonical(path.resolve(directory))||
+  // Resolve the parent first so system aliases (macOS /var -> /private/var, Windows 8.3 names) are accepted,
+  // while the cache directory itself must not be a link or junction.
+  const resolved=path.resolve(directory),expected=path.join(await realpath(path.dirname(resolved)),path.basename(resolved));
+  if(!info.isDirectory()||info.isSymbolicLink()||canonical(await realpath(directory))!==canonical(expected)||
       process.getuid&&process.getuid()!==info.uid)throw new Error('CACHE_PATH_REDIRECTED');
   if(process.platform==='win32')await windowsAcl(directory,true,true);
   else if((info.mode&0o777)!==0o700)await chmod(directory,0o700);

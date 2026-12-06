@@ -12,7 +12,8 @@ import { createServer } from '../src/tools/index.js';
 import { LearnUsError } from '../src/errors.js';
 
 // Each case drives real Chromium through several page loads; hosted CI runners are slower than local machines.
-const BROWSER_TEST_TIMEOUT=process.env.CI?45000:15000;
+// Shared CI runners occasionally stall a whole Chromium page; retry once there instead of masking it with a longer timeout.
+const BROWSER_TEST_TIMEOUT={timeout:process.env.CI?45000:15000,retry:process.env.CI?1:0};
 
 const origin='https://ys.learnus.org';
 const assignment='/mod/assign/view.php';

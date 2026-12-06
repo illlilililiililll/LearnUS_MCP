@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -93,6 +93,15 @@ it.skipIf(!verifyNative)('requires user-only permissions on cache storage',async
     expect(await cache.peek(owner,'weekly')).toBeUndefined();
   }
 },20000);
+
+it.skipIf(process.platform==='win32')('accepts a cache root under an aliased parent but rejects a linked cache root',async()=>{
+  const {root}=await fixture(),real=path.join(root,'real'),alias=path.join(root,'alias');
+  await mkdir(real);
+  await symlink(real,alias);
+  const actual=await vi.importActual<typeof import('../src/setup/EnvFile.js')>('../src/setup/EnvFile.js');
+  await expect(actual.privateCacheDirectory(path.join(alias,'cache'))).resolves.toBeUndefined();
+  await expect(actual.privateCacheDirectory(alias)).rejects.toThrow('CACHE_PATH_REDIRECTED');
+});
 
 function client(root:string,clock:()=>number,assignmentIndex=false) {
   const auth=new PlaywrightAuthManager({getCredentials:vi.fn()});
